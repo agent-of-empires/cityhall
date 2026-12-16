@@ -73,6 +73,8 @@ services:
       # OIDC SSO is off by default. To enable it env-managed, set your provider's
       # details here (or leave these unset and configure SSO in the settings UI).
       # Register http://localhost:3000/api/auth/oidc/callback with the provider.
+      # After configuring SSO, uncomment to disable username/password login.
+      # AUTH_PASSWORD_LOGIN: "false"
       # OIDC_ISSUER: https://accounts.example.com
       # OIDC_CLIENT_ID: cityhall
       # OIDC_CLIENT_SECRET: your-client-secret

@@ -15,6 +15,39 @@ use crate::rbac::Perms;
 pub const SESSION_COOKIE: &str = "cityhall_session";
 const SESSION_TTL_DAYS: i64 = 30;
 
+/// Authentication provenance recorded on a session. Unknown values fall back
+/// to `Password` so old or malformed rows never bypass a forced change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionAuthMethod {
+    Password,
+    Oidc,
+}
+
+impl SessionAuthMethod {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Oidc => "oidc",
+        }
+    }
+
+    fn from_stored(value: &str) -> Self {
+        match value {
+            "oidc" => Self::Oidc,
+            _ => Self::Password,
+        }
+    }
+}
+
+/// Whether username/password authentication is accepted. Local login stays on
+/// unless the operator explicitly disables it for an SSO-only deployment.
+pub fn password_login_enabled() -> bool {
+    match std::env::var("AUTH_PASSWORD_LOGIN") {
+        Ok(value) => !value.trim().eq_ignore_ascii_case("false"),
+        Err(_) => true,
+    }
+}
+
 /// `Domain` from `CITYHALL_COOKIE_DOMAIN` (empty: host-only) and `Secure` when
 /// `CITYHALL_BASE_URL` is https. Set and clear must share these.
 fn cookie_scope() -> (String, bool) {
@@ -117,12 +150,17 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 }
 
 /// Create a session row for `user_id` and return its token.
-pub async fn create_session(db: &DatabaseConnection, user_id: i32) -> Result<String, AppError> {
+pub async fn create_session(
+    db: &DatabaseConnection,
+    user_id: i32,
+    auth_method: SessionAuthMethod,
+) -> Result<String, AppError> {
     let token = random_token(48);
     let now = Utc::now();
     session::ActiveModel {
         id: Set(token.clone()),
         user_id: Set(user_id),
+        auth_method: Set(auth_method.as_str().to_string()),
         expires_at: Set(now + Duration::days(SESSION_TTL_DAYS)),
         created_at: Set(now),
     }
@@ -186,10 +224,19 @@ pub async fn consume_reset_token(
     Ok(user)
 }
 
+/// Whether this user must settle a local password before using CityHall.
+/// SSO-only mode suspends the gate for sessions actually authenticated through
+/// OIDC without discarding it. Account linkage alone is not enough: an existing
+/// password session cannot use the deployment toggle to escape its own change.
+pub fn password_change_required(user: &user::Model, auth_method: SessionAuthMethod) -> bool {
+    user.must_change_password
+        && (password_login_enabled() || auth_method != SessionAuthMethod::Oidc)
+}
+
 /// Callers must have completed a forced password change before touching any
-/// authenticated route. RBAC (admin-only) will layer on top of this later.
-pub fn require_active(user: &user::Model) -> Result<(), AppError> {
-    if user.must_change_password {
+/// authenticated route, unless local passwords are disabled for SSO-only mode.
+pub fn require_active(user: &user::Model, auth_method: SessionAuthMethod) -> Result<(), AppError> {
+    if password_change_required(user, auth_method) {
         return Err(AppError::Forbidden("password change required"));
     }
     Ok(())
@@ -201,6 +248,7 @@ pub fn require_active(user: &user::Model) -> Result<(), AppError> {
 pub struct AuthUser {
     pub user: user::Model,
     pub perms: Perms,
+    pub auth_method: SessionAuthMethod,
 }
 
 impl AuthUser {
@@ -213,7 +261,7 @@ impl AuthUser {
     /// enforces the forced-password-change gate: a user who must change their
     /// password cannot exercise any permission.
     pub fn require(&self, permission: &str) -> Result<(), AppError> {
-        require_active(&self.user)?;
+        require_active(&self.user, self.auth_method)?;
         if self.can(permission) {
             Ok(())
         } else {
@@ -263,6 +311,7 @@ where
         Ok(AuthUser {
             user,
             perms: Perms::from_role(role.as_ref()),
+            auth_method: SessionAuthMethod::from_stored(&session.auth_method),
         })
     }
 }

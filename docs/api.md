@@ -17,7 +17,9 @@ valid session and returns `401 Unauthorized` without one.
 While a user's `must_change_password` flag is set, all user-management endpoints
 return `403 Forbidden` with `{"error":"password change required"}`. Only
 `GET /api/auth/me`, `POST /api/auth/change-password`, and `POST /api/auth/logout`
-are permitted until the password is changed.
+are permitted until the password is changed. When `AUTH_PASSWORD_LOGIN=false`,
+this requirement is suspended for SSO-authenticated sessions without clearing
+the stored flag.
 
 ### Authorization (RBAC)
 
@@ -61,7 +63,9 @@ On success, sets the session cookie and returns:
 ```
 
 Invalid credentials return `401`. A self-signup account that has not yet
-verified its email returns `403`.
+verified its email returns `403`. When `AUTH_PASSWORD_LOGIN=false`, every
+request to this endpoint returns `403` with
+`{"error":"password login is disabled"}` before credentials are checked.
 
 ### `POST /api/auth/logout`
 
@@ -131,11 +135,13 @@ Public (no authentication). Reports which login methods are available so the
 login page can render accordingly:
 
 ```json
-{ "oidc": true, "signup": false }
+{ "oidc": true, "signup": false, "password": true }
 ```
 
 `oidc` is `true` when OIDC SSO is configured and enabled; `signup` is `true`
-when self-signup is enabled.
+when self-signup is enabled. `password` is `false` when `AUTH_PASSWORD_LOGIN=false`;
+the login page uses it to hide the username/password form and local password
+links.
 
 ### `GET /api/auth/oidc/login`
 

@@ -78,7 +78,12 @@ export interface SmtpUpdate {
 export interface Providers {
   oidc: boolean;
   signup: boolean;
+  password: boolean;
 }
+
+// Backends before the password capability was introduced omit this field.
+type ProvidersResponse = Omit<Providers, "password"> & { password?: boolean };
+export const PROVIDERS_TIMEOUT_MS = 5000;
 
 export interface SignupSettings {
   signup_enabled: boolean;
@@ -345,25 +350,33 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  if (!res.ok) {
-    let message = res.statusText;
-    try {
-      const body = await res.json();
-      if (body?.error) message = body.error;
-    } catch {
-      // Non-JSON error body; keep the status text.
+async function request<T>(path: string, options: RequestInit = {}, timeoutMs?: number): Promise<T> {
+  const timeoutController = timeoutMs === undefined ? undefined : new AbortController();
+  const timeout =
+    timeoutController && timeoutMs !== undefined ? setTimeout(() => timeoutController.abort(), timeoutMs) : undefined;
+  try {
+    const res = await fetch(`/api${path}`, {
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      ...options,
+      signal: timeoutController?.signal ?? options.signal,
+    });
+    if (!res.ok) {
+      let message = res.statusText;
+      try {
+        const body = await res.json();
+        if (body?.error) message = body.error;
+      } catch {
+        // Non-JSON error body; keep the status text.
+      }
+      throw new ApiError(res.status, message);
     }
-    throw new ApiError(res.status, message);
+    if (res.status === 204) return undefined as T;
+    const text = await res.text();
+    return text ? (JSON.parse(text) as T) : (undefined as T);
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
   }
-  if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  return text ? (JSON.parse(text) as T) : (undefined as T);
 }
 
 export const api = {
@@ -425,7 +438,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ to }),
     }),
-  providers: () => request<Providers>("/auth/providers"),
+  providers: () =>
+    request<ProvidersResponse>("/auth/providers", {}, PROVIDERS_TIMEOUT_MS).then((providers) => ({
+      ...providers,
+      password: providers.password !== false,
+    })),
   register: (username: string, email: string, password: string) =>
     request<void>("/auth/register", {
       method: "POST",

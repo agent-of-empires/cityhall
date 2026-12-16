@@ -18,7 +18,7 @@ use openidconnect::{
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use serde::{Deserialize, Serialize};
 
-use crate::auth::{create_session, random_token, session_cookie, AuthUser};
+use crate::auth::{create_session, random_token, session_cookie, AuthUser, SessionAuthMethod};
 use crate::crypto;
 use crate::entities::oidc_settings;
 use crate::error::AppError;
@@ -138,7 +138,7 @@ pub async fn callback(
     let jar = jar.remove(Cookie::from(FLOW_COOKIE));
 
     match complete(&db, &headers, flow, q).await {
-        Ok(user_id) => match create_session(&db, user_id).await {
+        Ok(user_id) => match create_session(&db, user_id, SessionAuthMethod::Oidc).await {
             Ok(token) => (jar.add(session_cookie(token)), Redirect::to("/")),
             Err(_) => (jar, Redirect::to("/login?error=session")),
         },
@@ -280,6 +280,8 @@ pub struct ProvidersResponse {
     pub oidc: bool,
     /// Whether self-signup is enabled (drives the register link).
     pub signup: bool,
+    /// Whether username/password login is enabled (drives the local form).
+    pub password: bool,
 }
 
 /// `GET /api/auth/providers` — public; lets the login page decide what to show.
@@ -289,6 +291,7 @@ pub async fn providers(
     Ok(Json(ProvidersResponse {
         oidc: oidc::resolve(&db).await?.is_some(),
         signup: service::signup_enabled(&db).await?,
+        password: crate::auth::password_login_enabled(),
     }))
 }
 

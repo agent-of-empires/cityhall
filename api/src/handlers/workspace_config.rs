@@ -835,6 +835,7 @@ remote = "https://github.com/agent-of-empires/cityhall.git"
                 let alice = make_user(&db, "alice").await;
                 let caller = || crate::auth::AuthUser {
                     user: alice.clone(),
+                    auth_method: crate::auth::SessionAuthMethod::Password,
                     perms: crate::rbac::Perms::from_role(Some(&crate::entities::role::Model {
                         id: 0,
                         name: "t".to_string(),
