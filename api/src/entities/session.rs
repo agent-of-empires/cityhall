@@ -7,6 +7,9 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: String,
     pub user_id: i32,
+    /// How the session was established. Unknown and pre-provenance rows are
+    /// treated as password sessions by the auth extractor.
+    pub auth_method: String,
     pub expires_at: DateTimeUtc,
     pub created_at: DateTimeUtc,
 }

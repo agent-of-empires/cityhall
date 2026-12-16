@@ -14,20 +14,38 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
   const [signupEnabled, setSignupEnabled] = useState(false);
   const [passwordEnabled, setPasswordEnabled] = useState(false);
   const [providersLoaded, setProvidersLoaded] = useState(false);
+  const [providersFailed, setProvidersFailed] = useState(false);
+  const [providersAttempt, setProvidersAttempt] = useState(0);
 
   useEffect(() => {
+    let active = true;
+    setProvidersLoaded(false);
+    setProvidersFailed(false);
     api
       .providers()
       .then((p) => {
+        if (!active) return;
         setSsoEnabled(p.oidc);
         setSignupEnabled(p.signup);
         setPasswordEnabled(p.password);
       })
       // Keep the local form usable if discovery is unavailable, but never
-      // flash it while an SSO-only deployment's providers are loading.
-      .catch(() => setPasswordEnabled(true))
-      .finally(() => setProvidersLoaded(true));
-  }, []);
+      // flash it while an SSO-only deployment's providers are loading. The
+      // API client's deadline ensures this fallback cannot stall forever.
+      .catch(() => {
+        if (!active) return;
+        setSsoEnabled(false);
+        setSignupEnabled(false);
+        setPasswordEnabled(true);
+        setProvidersFailed(true);
+      })
+      .finally(() => {
+        if (active) setProvidersLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [providersAttempt]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -50,6 +68,14 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
         <p className="text-sm text-text-dim">The control plane for your team's aoe workspaces.</p>
       </div>
       {!providersLoaded && <p className="text-sm text-text-dim">Loading sign-in options...</p>}
+      {providersFailed && (
+        <div className="flex flex-col gap-2">
+          <ErrorText>Could not load sign-in options. You can try password login or retry SSO discovery.</ErrorText>
+          <Button type="button" className="w-full" onClick={() => setProvidersAttempt((attempt) => attempt + 1)}>
+            Retry sign-in options
+          </Button>
+        </div>
+      )}
       {passwordEnabled && (
         <form onSubmit={submit} className="flex flex-col gap-3">
           <Field label="Username">

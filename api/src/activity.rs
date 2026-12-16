@@ -931,6 +931,7 @@ mod tests {
         AuthUser {
             user,
             perms: Perms::from_role(Some(&role)),
+            auth_method: crate::auth::SessionAuthMethod::Password,
         }
     }
 

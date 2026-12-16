@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::{
     clear_session_cookie, consume_reset_token, create_reset_token, create_session, delete_session,
-    session_cookie, verify_password, AuthUser, RESET_TOKEN_TTL_HOURS, SESSION_COOKIE,
+    session_cookie, verify_password, AuthUser, SessionAuthMethod, RESET_TOKEN_TTL_HOURS,
+    SESSION_COOKIE,
 };
 use crate::entities::user;
 use crate::error::AppError;
@@ -44,6 +45,7 @@ async fn me_response(
     db: &DatabaseConnection,
     user: &user::Model,
     perms: &crate::rbac::Perms,
+    auth_method: SessionAuthMethod,
 ) -> Result<MeResponse, AppError> {
     let role = match user.role_id {
         Some(id) => service::find_role_by_id(db, id).await?.map(|r| r.name),
@@ -53,7 +55,7 @@ async fn me_response(
         id: user.id,
         username: user.username.clone(),
         email: user.email.clone(),
-        must_change_password: crate::auth::password_change_required(user),
+        must_change_password: crate::auth::password_change_required(user, auth_method),
         role_id: user.role_id,
         role,
         permissions: perms.effective_keys(),
@@ -90,11 +92,14 @@ pub async fn login(
         ));
     }
 
-    let token = create_session(&db, user.id).await?;
+    let token = create_session(&db, user.id, SessionAuthMethod::Password).await?;
     Ok((
         jar.add(session_cookie(token)),
         Json(LoginResponse {
-            must_change_password: crate::auth::password_change_required(&user),
+            must_change_password: crate::auth::password_change_required(
+                &user,
+                SessionAuthMethod::Password,
+            ),
         }),
     ))
 }
@@ -113,7 +118,9 @@ pub async fn me(
     State(db): State<DatabaseConnection>,
     caller: AuthUser,
 ) -> Result<Json<MeResponse>, AppError> {
-    Ok(Json(me_response(&db, &caller.user, &caller.perms).await?))
+    Ok(Json(
+        me_response(&db, &caller.user, &caller.perms, caller.auth_method).await?,
+    ))
 }
 
 pub async fn change_password(
@@ -130,7 +137,9 @@ pub async fn change_password(
         ));
     }
     let updated = service::set_password(&db, caller.user, &body.new_password, false).await?;
-    Ok(Json(me_response(&db, &updated, &caller.perms).await?))
+    Ok(Json(
+        me_response(&db, &updated, &caller.perms, caller.auth_method).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -214,6 +223,8 @@ pub async fn dismiss_onboarding(
 mod tests {
     use super::*;
     use crate::migration::Migrator;
+    use axum::extract::FromRequestParts;
+    use axum::http::Request;
     use sea_orm::Database;
     use sea_orm_migration::MigratorTrait;
 
@@ -295,29 +306,72 @@ mod tests {
         ));
     }
 
+    async fn session_caller(db: &DatabaseConnection, token: &str) -> AuthUser {
+        let request = Request::builder()
+            .header("cookie", format!("{SESSION_COOKIE}={token}"))
+            .body(())
+            .unwrap();
+        let (mut parts, _) = request.into_parts();
+        AuthUser::from_request_parts(&mut parts, db).await.unwrap()
+    }
+
     #[tokio::test]
-    async fn sso_mode_suspends_a_pending_forced_password_change() {
-        let _env = PasswordLoginEnvGuard::acquire("false");
+    async fn sso_mode_only_suspends_forced_change_for_oidc_sessions() {
+        let _env = PasswordLoginEnvGuard::acquire("true");
         let db = setup().await;
-        let mut user = service::create(&db, "admin", None, "correct horse", true, None)
+        let user = service::create(&db, "admin", None, "correct horse", true, None)
             .await
             .unwrap();
-        user.oidc_subject = Some("oidc-subject".to_string());
+        let mut active: user::ActiveModel = user.into();
+        active.oidc_subject = Set(Some("oidc-subject".to_string()));
+        let user = active.update(&db).await.unwrap();
 
-        assert!(crate::auth::require_active(&user).is_ok());
-        let me = me_response(&db, &user, &crate::rbac::Perms::default())
+        // This session existed before the deployment switched to SSO-only mode.
+        let password_token = create_session(&db, user.id, SessionAuthMethod::Password)
             .await
             .unwrap();
+        std::env::set_var("AUTH_PASSWORD_LOGIN", "false");
+
+        let password_caller = session_caller(&db, &password_token).await;
+        assert_eq!(password_caller.auth_method, SessionAuthMethod::Password);
+        assert!(matches!(
+            password_caller.require("users.write"),
+            Err(AppError::Forbidden("password change required"))
+        ));
+        let me = me_response(
+            &db,
+            &password_caller.user,
+            &password_caller.perms,
+            password_caller.auth_method,
+        )
+        .await
+        .unwrap();
+        assert!(me.must_change_password);
+
+        // Account linkage does not release that password session, but a session
+        // actually established by the OIDC callback can use the SSO-only path.
+        let oidc_token = create_session(&db, user.id, SessionAuthMethod::Oidc)
+            .await
+            .unwrap();
+        let oidc_caller = session_caller(&db, &oidc_token).await;
+        assert_eq!(oidc_caller.auth_method, SessionAuthMethod::Oidc);
+        assert!(matches!(
+            oidc_caller.require("users.write"),
+            Err(AppError::Forbidden("insufficient permissions"))
+        ));
+        let me = me_response(
+            &db,
+            &oidc_caller.user,
+            &oidc_caller.perms,
+            oidc_caller.auth_method,
+        )
+        .await
+        .unwrap();
         assert!(!me.must_change_password);
-
-        let local_user = service::create(&db, "local", None, "correct horse", true, None)
-            .await
-            .unwrap();
-        assert!(crate::auth::require_active(&local_user).is_err());
 
         // The stored requirement is suspended, not silently discarded.
         std::env::set_var("AUTH_PASSWORD_LOGIN", "true");
-        assert!(crate::auth::require_active(&user).is_err());
+        assert!(crate::auth::require_active(&user, SessionAuthMethod::Oidc).is_err());
     }
 
     #[tokio::test]

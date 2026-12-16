@@ -42,6 +42,7 @@ pub enum Sessions {
     Table,
     Id,
     UserId,
+    AuthMethod,
     ExpiresAt,
     CreatedAt,
 }

@@ -266,11 +266,14 @@ Re-enabling password login restores it for every local account, not only
 `admin`. Disable it again after recovery. Changing this variable does not
 revoke sessions that already exist.
 
-For an account linked to SSO, a stored `must_change_password` requirement is
-suspended while password login is disabled, so SSO is not followed by an
-unusable forced password-change screen. The requirement is not erased and
-applies again if password login is re-enabled before the password is changed.
-Pre-existing local sessions still have to complete their forced change.
+For a session authenticated through SSO, a stored `must_change_password`
+requirement is suspended while password login is disabled, so SSO is not
+followed by an unusable forced password-change screen. The requirement is not
+erased and applies again if password login is re-enabled before the password is
+changed. Password-authenticated sessions still have to complete their forced
+change, even when the account is linked to SSO. Sessions created before
+authentication provenance was recorded are treated as password-authenticated;
+SSO users can sign in again to establish a new SSO session.
 
 Password change and reset/setup endpoints remain available, and existing tokens
 remain valid. This lets operators prepare recovery credentials and avoids
