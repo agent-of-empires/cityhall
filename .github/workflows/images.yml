@@ -167,6 +167,13 @@ jobs:
         run: |
           label=$(docker image inspect --format '{{index .Config.Labels "cityhall.home-volume"}}' cityhall-aoe-check)
           test "$label" = 1 || { echo "cityhall.home-volume label is '$label', want 1"; exit 1; }
+      - name: Check Python plugin and GitHub authentication support
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          docker run --rm --entrypoint /bin/sh cityhall-aoe-check -c \
+            'python3 -m venv /tmp/plugin-worker-venv \
+            && /tmp/plugin-worker-venv/bin/python3 -c "import venv" \
+            && gh --version && gh auth login --help >/dev/null'
       - name: Build and push (amd64, arm64)
         id: push
         if: steps.exists.outputs.skip != 'true'
