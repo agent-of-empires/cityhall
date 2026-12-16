@@ -168,6 +168,34 @@ RUN cd /src \
 # here, naming the stage it could not find.
 FROM aoe-${AOE_SOURCE} AS aoe-binary
 
+# The GitHub CLI gives users an OAuth device flow, and plugins such as
+# plugin-github read its stored credentials with `gh auth token`. Install a
+# static release binary rather than adding a third-party apt repository to every
+# workspace. Hardcoded per-architecture digests ensure a changed release asset
+# fails the build; bump them together with GH_VERSION.
+FROM debian:bookworm-slim AS gh-cli
+ARG TARGETARCH
+ARG GH_VERSION=2.107.0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+         amd64) GH_ARCH=amd64 \
+                GH_SHA256=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270 ;; \
+         arm64) GH_ARCH=arm64 \
+                GH_SHA256=2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f ;; \
+         *) echo "unsupported arch: $TARGETARCH" && exit 1 ;; \
+       esac \
+    && mkdir -p /out \
+    && GH_ASSET="gh_${GH_VERSION}_linux_${GH_ARCH}.tar.gz" \
+    # Download to a file and verify it before passing anything to tar.
+    && curl -fsSL -o "/tmp/${GH_ASSET}" \
+       "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${GH_ASSET}" \
+    && echo "${GH_SHA256}  /tmp/${GH_ASSET}" | sha256sum -c - \
+    && tar -xz --strip-components=2 -C /out -f "/tmp/${GH_ASSET}" \
+       "gh_${GH_VERSION}_linux_${GH_ARCH}/bin/gh" \
+    && rm "/tmp/${GH_ASSET}"
+
 # Node is the runtime for the agents aoe launches through npm (claude, codex,
 # gemini, pi). aoe's floor is Node 20 and its own container image uses 22.
 FROM node:22-bookworm-slim
@@ -175,13 +203,16 @@ FROM node:22-bookworm-slim
 # tini is PID 1 so a coding-agent install kicked off at boot has something to
 # reap it. It is deliberately orphaned before aoe starts (see
 # `provision-agents.sh` below), and an orphan is adopted by PID 1, which aoe is
-# not equipped to be.
+# not equipped to be. Python and venv support let aoe build Python plugin
+# workers in the workspace instead of requiring every user to install Python.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl git tini tmux \
+    && apt-get install -y --no-install-recommends \
+       ca-certificates curl git python3 python3-venv tini tmux \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=aoe-binary /out/aoe /usr/local/bin/aoe
-RUN chmod +x /usr/local/bin/aoe
+COPY --from=gh-cli /out/gh /usr/local/bin/gh
+RUN chmod +x /usr/local/bin/aoe /usr/local/bin/gh
 
 # The node base image already owns uid 1000. `aoe` has to keep that uid: it is
 # what every volume written by an earlier build of this image is owned by, and a
