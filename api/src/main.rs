@@ -21,6 +21,7 @@ mod seed;
 mod server;
 mod service;
 mod state;
+mod workspace_env;
 mod workspaces;
 
 use clap::Parser;

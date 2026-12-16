@@ -128,6 +128,37 @@ impl AgentEnv {
         let fingerprint = fingerprint(&pairs);
         Self { pairs, fingerprint }
     }
+
+    /// Layer deployment-wide variables over a user's credentials. An operator
+    /// value replaces a user credential of the same name, so a gateway pair
+    /// configured for the whole deployment cannot be shadowed by a stored key
+    /// that needs a different endpoint. Names and values are validated like a
+    /// stored credential; an unusable entry is skipped with a warning rather
+    /// than failing the workspace.
+    pub fn merge_operator(mut self, extra: Vec<(String, String)>) -> Self {
+        for (name, value) in extra {
+            let name_ok = {
+                let mut chars = name.chars();
+                chars
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+            };
+            match validate_value(&value) {
+                Ok(value) if name_ok => {
+                    self.pairs.retain(|(existing, _)| existing != &name);
+                    self.pairs.push((name, Secret::new(value)));
+                }
+                _ => tracing::warn!(
+                    env_var = %name,
+                    "skipping an unusable deployment workspace environment entry"
+                ),
+            }
+        }
+        self.pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        self.fingerprint = fingerprint(&self.pairs);
+        self
+    }
 }
 
 /// Hex SHA-256 over the sorted `name=value` pairs, or empty for none.
@@ -267,6 +298,82 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), Secret::new(v.to_string())))
                 .collect(),
         )
+    }
+
+    fn operator(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn exposed<'a>(env: &'a AgentEnv, name: &str) -> Option<&'a str> {
+        env.pairs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value.expose())
+    }
+
+    #[test]
+    fn operator_gateway_pair_overrides_user_credentials() {
+        let user = env(&[
+            ("ANTHROPIC_API_KEY", "user-claude-key"),
+            ("OPENAI_API_KEY", "user-openai-key"),
+        ]);
+        let merged = user.clone().merge_operator(operator(&[
+            ("OPENAI_BASE_URL", "https://gateway.example/v1"),
+            ("OPENAI_API_KEY", "operator-openai-key"),
+        ]));
+
+        assert_eq!(merged.pairs.len(), 3);
+        assert_eq!(
+            exposed(&merged, "OPENAI_API_KEY"),
+            Some("operator-openai-key")
+        );
+        assert_eq!(
+            exposed(&merged, "OPENAI_BASE_URL"),
+            Some("https://gateway.example/v1")
+        );
+        assert_eq!(
+            exposed(&merged, "ANTHROPIC_API_KEY"),
+            Some("user-claude-key")
+        );
+        assert_ne!(merged.fingerprint, user.fingerprint);
+        assert_eq!(user.clone().merge_operator(Vec::new()), user);
+
+        let changed = user.merge_operator(operator(&[
+            ("OPENAI_BASE_URL", "https://other-gateway.example/v1"),
+            ("OPENAI_API_KEY", "operator-openai-key"),
+        ]));
+        assert_ne!(merged.fingerprint, changed.fingerprint);
+
+        let debug = format!("{merged:?}");
+        for value in [
+            "user-claude-key",
+            "operator-openai-key",
+            "https://gateway.example/v1",
+        ] {
+            assert!(!debug.contains(value), "operator value leaked into Debug");
+        }
+    }
+
+    #[test]
+    fn invalid_operator_entries_are_skipped() {
+        let merged = env(&[("OPENAI_API_KEY", "user-key")]).merge_operator(operator(&[
+            ("1INVALID", "value"),
+            ("BAD-NAME", "value"),
+            ("NON_ASCII_É", "value"),
+            ("EMPTY", "   "),
+            ("MULTILINE", "one\ntwo"),
+            ("NUL", "one\0two"),
+            // An invalid override must not erase the valid user credential.
+            ("OPENAI_API_KEY", "\n"),
+            ("_VALID_2", "  accepted  "),
+        ]));
+
+        assert_eq!(merged.pairs.len(), 2);
+        assert_eq!(exposed(&merged, "OPENAI_API_KEY"), Some("user-key"));
+        assert_eq!(exposed(&merged, "_VALID_2"), Some("accepted"));
     }
 
     #[test]
