@@ -602,8 +602,9 @@ Workspaces are served through a dedicated listener (default
 dashboard owns root-absolute paths. Every proxied request is authenticated
 with the regular CityHall session cookie; the workspace itself runs
 `aoe serve --auth token --behind-proxy --allowed-host <proxy-host> [--cityhall]
---dangerously-allow-plaintext-remote` (`--cityhall` only in Composer mode, the
-last flag only on aoe 1.22.0 and later, see below). CityHall mints a
+--dangerously-allow-plaintext-remote --foreground` (`--cityhall` only in
+Composer mode, the last two flags only on aoe 1.22.0 and 1.28.0 and later, see
+below). CityHall mints a
 per-workspace bearer token (stored encrypted, so `CITYHALL_SECRET_KEY` is
 required) and the proxy injects it as `Authorization: Bearer`, so the bearer
 keeps a workspace safe from its peers, not from its owner, who can read their
@@ -621,11 +622,16 @@ the workspace. CityHall therefore adds `--dangerously-allow-plaintext-remote`
 when the workspace version is 1.22.0 or later; aoe before 1.22.0 rejects the
 flag, so it is omitted there.
 
+aoe 1.28.0 made `aoe serve` start in the background by default, which ends a
+container and leaves the process backend without a pid to stop. CityHall adds
+`--foreground` when the workspace version is 1.28.0 or later; older aoe always
+stays attached and rejects the flag, so it is omitted there.
+
 A version that is not a release tag with a `major.minor` number (`latest`,
-`main`, `nightly-20261127`, a git SHA) gets the flag. That side was chosen
-because it fails loudly: if the binary is older than 1.22.0, aoe exits at
-start with an unknown-argument error. The other side fails silently: a newer
-aoe answers 426 on every request while the workspace looks healthy.
+`main`, `nightly-20261127`, a git SHA) gets both flags. That side was chosen
+because it fails loudly: if the binary is too old for one, aoe exits at start
+with an unknown-argument error. Without the plaintext flag a newer aoe fails
+silently: it answers 426 on every request while the workspace looks healthy.
 
 The decision keys on the configured version string, not on the binary. For
 docker and kubernetes the version must therefore match the aoe inside the

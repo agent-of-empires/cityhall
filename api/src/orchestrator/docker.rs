@@ -21,9 +21,9 @@ use serde::Deserialize;
 use tokio::process::Command;
 
 use super::{
-    daemon_token, plaintext_flag, proxy_allowed_host, proxy_allowed_origin, wait_ready, Begin,
-    Orchestrator, OrchestratorError, ProvisioningRegistry, TelemetryPolicy, UsageReport,
-    WorkspaceMode, WorkspaceRuntime, WorkspaceSpec, WorkspaceStatus, WorkspaceUsage,
+    daemon_token, foreground_flag, plaintext_flag, proxy_allowed_host, proxy_allowed_origin,
+    wait_ready, Begin, Orchestrator, OrchestratorError, ProvisioningRegistry, TelemetryPolicy,
+    UsageReport, WorkspaceMode, WorkspaceRuntime, WorkspaceSpec, WorkspaceStatus, WorkspaceUsage,
 };
 
 /// Port aoe serves on inside the workspace container.
@@ -622,6 +622,7 @@ fn run_args(spec: &WorkspaceSpec, network: Option<&str>, env_file: Option<&Path>
         // structured view only); Full mode omits the flag.
         .chain(spec.mode.cityhall_flag().map(String::from))
         .chain(plaintext_flag(&spec.version))
+        .chain(foreground_flag(&spec.version))
         .collect(),
     ));
     args
@@ -1027,7 +1028,7 @@ fn parse_published_addr(out: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestrator::PLAINTEXT_FLAG;
+    use crate::orchestrator::{FOREGROUND_FLAG, PLAINTEXT_FLAG};
 
     #[test]
     fn names_are_deterministic() {
@@ -1142,20 +1143,23 @@ mod tests {
     }
 
     #[test]
-    fn run_args_pass_the_plaintext_flag_only_for_aoe_1_22_and_later() {
-        for (version, want) in [
-            ("v1.21.0", false),
-            ("v1.22.0", true),
-            ("v1.26.0", true),
-            ("nightly-20261127", true),
-            ("abc1234", true),
+    fn run_args_pass_each_gated_flag_only_to_an_aoe_that_knows_it() {
+        for (version, plaintext, foreground) in [
+            ("v1.21.0", false, false),
+            ("v1.22.0", true, false),
+            ("v1.27.0", true, false),
+            ("v1.28.0", true, true),
+            ("nightly-20261213", true, true),
+            ("abc1234", true, true),
         ] {
             let spec = WorkspaceSpec {
                 version: version.to_string(),
                 ..spec()
             };
             let args = run_args(&spec, None, None);
-            assert_eq!(args.iter().any(|a| a == PLAINTEXT_FLAG), want, "{version}");
+            let has = |flag: &str| args.iter().any(|a| a == flag);
+            assert_eq!(has(PLAINTEXT_FLAG), plaintext, "{version}");
+            assert_eq!(has(FOREGROUND_FLAG), foreground, "{version}");
         }
     }
 

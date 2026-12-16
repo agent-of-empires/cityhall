@@ -29,7 +29,8 @@
 # For version 1.22.0 or later it also passes --dangerously-allow-plaintext-remote;
 # aoe's plaintext gate answers 426 without it. The proxy-to-workspace hop is
 # plain HTTP inside the docker or pod network (loopback for the process
-# backend); a TLS sidecar is the later answer (issue #127).
+# backend); a TLS sidecar is the later answer (issue #127). For version 1.28.0
+# or later it passes --foreground, since aoe would detach and end the container.
 #
 # The image ships no coding agent. A user installs the one they want from
 # inside their workspace. The whole $HOME is the volume, so that install and the

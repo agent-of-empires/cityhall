@@ -20,9 +20,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    binary_key, daemon_token, http_probe, plaintext_flag, proxy_allowed_host, proxy_allowed_origin,
-    wait_ready, Begin, Orchestrator, OrchestratorError, Probe, ProvisioningRegistry,
-    TelemetryPolicy, WorkspaceMode, WorkspaceSpec, WorkspaceStatus,
+    binary_key, daemon_token, foreground_flag, http_probe, plaintext_flag, proxy_allowed_host,
+    proxy_allowed_origin, wait_ready, Begin, Orchestrator, OrchestratorError, Probe,
+    ProvisioningRegistry, TelemetryPolicy, WorkspaceMode, WorkspaceSpec, WorkspaceStatus,
 };
 
 /// Grace period between SIGTERM and SIGKILL on stop.
@@ -566,6 +566,7 @@ fn serve_args(spec: &WorkspaceSpec, port: u16) -> Vec<String> {
     // view only); Full mode omits the flag and serves aoe's whole dashboard.
     args.extend(spec.mode.cityhall_flag().map(String::from));
     args.extend(plaintext_flag(&spec.version));
+    args.extend(foreground_flag(&spec.version));
     args
 }
 
@@ -668,7 +669,7 @@ fn free_port() -> Result<u16, OrchestratorError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestrator::PLAINTEXT_FLAG;
+    use crate::orchestrator::{FOREGROUND_FLAG, PLAINTEXT_FLAG};
 
     /// Linux refuses to exec a file (ETXTBSY) while any process holds it open
     /// for writing, and a fork in another test thread inherits our write fd
@@ -840,14 +841,21 @@ mod tests {
     }
 
     #[test]
-    fn serve_args_pass_the_plaintext_flag_only_for_aoe_1_22_and_later() {
-        for (version, want) in [("v1.21.0", false), ("v1.22.0", true), ("v1.26.0", true)] {
+    fn serve_args_pass_each_gated_flag_only_to_an_aoe_that_knows_it() {
+        for (version, plaintext, foreground) in [
+            ("v1.21.0", false, false),
+            ("v1.22.0", true, false),
+            ("v1.27.0", true, false),
+            ("v1.28.0", true, true),
+        ] {
             let spec = WorkspaceSpec {
                 version: version.to_string(),
                 ..spec_for(1)
             };
             let args = serve_args(&spec, 4000);
-            assert_eq!(args.iter().any(|a| a == PLAINTEXT_FLAG), want, "{version}");
+            let has = |flag: &str| args.iter().any(|a| a == flag);
+            assert_eq!(has(PLAINTEXT_FLAG), plaintext, "{version}");
+            assert_eq!(has(FOREGROUND_FLAG), foreground, "{version}");
         }
     }
 

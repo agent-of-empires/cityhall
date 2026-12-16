@@ -508,10 +508,25 @@ pub const PLAINTEXT_FLAG: &str = "--dangerously-allow-plaintext-remote";
 /// A version that is not a `major.minor` release tag (`latest`, `main`) gets the
 /// flag: those track the newest aoe.
 pub fn plaintext_flag(version: &str) -> Option<String> {
+    (!older_than(version, (1, 22))).then(|| PLAINTEXT_FLAG.to_string())
+}
+
+/// Launch flag that keeps aoe >= 1.28.0 attached: it detaches by default, which
+/// ends the container and leaves the process backend a dead pid. aoe < 1.28.0
+/// always stays attached and rejects the flag as an unknown argument.
+pub const FOREGROUND_FLAG: &str = "--foreground";
+
+/// `Some(FOREGROUND_FLAG)` when workspace `version` is aoe >= 1.28.0, or not a
+/// release tag, as in [`plaintext_flag`].
+pub fn foreground_flag(version: &str) -> Option<String> {
+    (!older_than(version, (1, 28))).then(|| FOREGROUND_FLAG.to_string())
+}
+
+/// Whether `version` is a release tag below `release` (`major`, `minor`).
+fn older_than(version: &str, release: (u32, u32)) -> bool {
     let mut parts = version.trim_start_matches('v').split('.');
-    let minor = |p: Option<&str>| p?.parse::<u32>().ok();
-    let old = matches!((minor(parts.next()), minor(parts.next())), (Some(maj), Some(min)) if (maj, min) < (1, 22));
-    (!old).then(|| PLAINTEXT_FLAG.to_string())
+    let mut number = || parts.next()?.parse::<u32>().ok();
+    matches!((number(), number()), (Some(major), Some(minor)) if (major, minor) < release)
 }
 
 /// Path CityHall serves a workspace's own config bundle on.
@@ -671,6 +686,16 @@ mod tests {
         }
         for v in ["v1.21.0", "1.21.9", "v1.9.0", "v0.5.0"] {
             assert_eq!(plaintext_flag(v), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn foreground_flag_is_gated_on_aoe_1_28() {
+        for v in ["v1.28.0", "1.28.0", "v1.29.1", "v2.0.0", "latest", "main"] {
+            assert_eq!(foreground_flag(v).as_deref(), Some(FOREGROUND_FLAG), "{v}");
+        }
+        for v in ["v1.27.0", "1.27.9", "v1.22.0", "v0.5.0"] {
+            assert_eq!(foreground_flag(v), None, "{v}");
         }
     }
 

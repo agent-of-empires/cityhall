@@ -17,9 +17,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::{
-    daemon_token, http_probe, plaintext_flag, proxy_allowed_host, proxy_allowed_origin,
-    refused_error, Orchestrator, OrchestratorError, Probe, TelemetryPolicy, WorkspaceMode,
-    WorkspaceRuntime, WorkspaceSpec, WorkspaceStatus,
+    daemon_token, foreground_flag, http_probe, plaintext_flag, proxy_allowed_host,
+    proxy_allowed_origin, refused_error, Orchestrator, OrchestratorError, Probe, TelemetryPolicy,
+    WorkspaceMode, WorkspaceRuntime, WorkspaceSpec, WorkspaceStatus,
 };
 
 /// Pod template annotation recording a Full mode workspace. Absent means Composer.
@@ -526,6 +526,7 @@ fn render_manifests(
         // structured view only); Full mode omits the flag.
         .chain(spec.mode.cityhall_flag().map(String::from))
         .chain(plaintext_flag(&spec.version))
+        .chain(foreground_flag(&spec.version))
         .collect()),
         "ports": [{ "containerPort": AOE_PORT }],
         // No root and no sudo in a workspace: without this a setuid binary in a
@@ -739,7 +740,7 @@ struct WaitingState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestrator::PLAINTEXT_FLAG;
+    use crate::orchestrator::{FOREGROUND_FLAG, PLAINTEXT_FLAG};
 
     fn bundle_spec(token: &str) -> WorkspaceSpec {
         WorkspaceSpec {
@@ -1153,8 +1154,13 @@ mod tests {
     }
 
     #[test]
-    fn container_args_pass_the_plaintext_flag_only_for_aoe_1_22_and_later() {
-        for (version, want) in [("v1.21.0", false), ("v1.22.0", true), ("v1.26.0", true)] {
+    fn container_args_pass_each_gated_flag_only_to_an_aoe_that_knows_it() {
+        for (version, plaintext, foreground) in [
+            ("v1.21.0", false, false),
+            ("v1.22.0", true, false),
+            ("v1.27.0", true, false),
+            ("v1.28.0", true, true),
+        ] {
             let spec = WorkspaceSpec {
                 version: version.to_string(),
                 ..spec()
@@ -1169,7 +1175,9 @@ mod tests {
             let args = dep["spec"]["template"]["spec"]["containers"][0]["args"]
                 .as_array()
                 .unwrap();
-            assert_eq!(args.iter().any(|a| a == PLAINTEXT_FLAG), want, "{version}");
+            let has = |flag: &str| args.iter().any(|a| a == flag);
+            assert_eq!(has(PLAINTEXT_FLAG), plaintext, "{version}");
+            assert_eq!(has(FOREGROUND_FLAG), foreground, "{version}");
         }
     }
 
