@@ -53,7 +53,7 @@ async fn me_response(
         id: user.id,
         username: user.username.clone(),
         email: user.email.clone(),
-        must_change_password: user.must_change_password,
+        must_change_password: crate::auth::password_change_required(user),
         role_id: user.role_id,
         role,
         permissions: perms.effective_keys(),
@@ -72,6 +72,10 @@ pub async fn login(
     jar: CookieJar,
     Json(body): Json<LoginRequest>,
 ) -> Result<(CookieJar, Json<LoginResponse>), AppError> {
+    if !crate::auth::password_login_enabled() {
+        return Err(AppError::Forbidden("password login is disabled"));
+    }
+
     let user = service::find_by_username(&db, &body.username)
         .await?
         .ok_or(AppError::Unauthorized)?;
@@ -90,7 +94,7 @@ pub async fn login(
     Ok((
         jar.add(session_cookie(token)),
         Json(LoginResponse {
-            must_change_password: user.must_change_password,
+            must_change_password: crate::auth::password_change_required(&user),
         }),
     ))
 }
@@ -204,4 +208,127 @@ pub async fn dismiss_onboarding(
     Ok(Json(OnboardingDismissedResponse {
         onboarding_dismissed: true,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migration::Migrator;
+    use sea_orm::Database;
+    use sea_orm_migration::MigratorTrait;
+
+    struct PasswordLoginEnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl PasswordLoginEnvGuard {
+        fn acquire(value: &str) -> Self {
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let previous = std::env::var_os("AUTH_PASSWORD_LOGIN");
+            std::env::set_var("AUTH_PASSWORD_LOGIN", value);
+            Self {
+                _lock: lock,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for PasswordLoginEnvGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("AUTH_PASSWORD_LOGIN", value),
+                None => std::env::remove_var("AUTH_PASSWORD_LOGIN"),
+            }
+        }
+    }
+
+    async fn setup() -> DatabaseConnection {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        Migrator::up(&db, None).await.unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn password_login_remains_enabled_by_default() {
+        let _env = PasswordLoginEnvGuard::acquire("false");
+        std::env::remove_var("AUTH_PASSWORD_LOGIN");
+        let db = setup().await;
+        service::create(&db, "admin", None, "correct horse", false, None)
+            .await
+            .unwrap();
+
+        let result = login(
+            State(db),
+            CookieJar::new(),
+            Json(LoginRequest {
+                username: "admin".to_string(),
+                password: "correct horse".to_string(),
+            }),
+        )
+        .await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn disabling_password_login_rejects_valid_credentials() {
+        let _env = PasswordLoginEnvGuard::acquire("false");
+        let db = setup().await;
+        service::create(&db, "admin", None, "correct horse", false, None)
+            .await
+            .unwrap();
+
+        let result = login(
+            State(db),
+            CookieJar::new(),
+            Json(LoginRequest {
+                username: "admin".to_string(),
+                password: "correct horse".to_string(),
+            }),
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(AppError::Forbidden("password login is disabled"))
+        ));
+    }
+
+    #[tokio::test]
+    async fn sso_mode_suspends_a_pending_forced_password_change() {
+        let _env = PasswordLoginEnvGuard::acquire("false");
+        let db = setup().await;
+        let mut user = service::create(&db, "admin", None, "correct horse", true, None)
+            .await
+            .unwrap();
+        user.oidc_subject = Some("oidc-subject".to_string());
+
+        assert!(crate::auth::require_active(&user).is_ok());
+        let me = me_response(&db, &user, &crate::rbac::Perms::default())
+            .await
+            .unwrap();
+        assert!(!me.must_change_password);
+
+        let local_user = service::create(&db, "local", None, "correct horse", true, None)
+            .await
+            .unwrap();
+        assert!(crate::auth::require_active(&local_user).is_err());
+
+        // The stored requirement is suspended, not silently discarded.
+        std::env::set_var("AUTH_PASSWORD_LOGIN", "true");
+        assert!(crate::auth::require_active(&user).is_err());
+    }
+
+    #[tokio::test]
+    async fn providers_report_that_password_login_is_disabled() {
+        let _env = PasswordLoginEnvGuard::acquire("false");
+        let db = setup().await;
+
+        let response = crate::handlers::oidc::providers(State(db)).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(response.0).unwrap(),
+            serde_json::json!({"oidc": false, "signup": false, "password": false})
+        );
+    }
 }

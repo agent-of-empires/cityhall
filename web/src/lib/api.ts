@@ -78,6 +78,7 @@ export interface SmtpUpdate {
 export interface Providers {
   oidc: boolean;
   signup: boolean;
+  password: boolean;
 }
 
 export interface SignupSettings {

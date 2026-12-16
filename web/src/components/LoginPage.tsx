@@ -12,6 +12,8 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [ssoEnabled, setSsoEnabled] = useState(false);
   const [signupEnabled, setSignupEnabled] = useState(false);
+  const [passwordEnabled, setPasswordEnabled] = useState(false);
+  const [providersLoaded, setProvidersLoaded] = useState(false);
 
   useEffect(() => {
     api
@@ -19,8 +21,12 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
       .then((p) => {
         setSsoEnabled(p.oidc);
         setSignupEnabled(p.signup);
+        setPasswordEnabled(p.password);
       })
-      .catch(() => {});
+      // Keep the local form usable if discovery is unavailable, but never
+      // flash it while an SSO-only deployment's providers are loading.
+      .catch(() => setPasswordEnabled(true))
+      .finally(() => setProvidersLoaded(true));
   }, []);
 
   async function submit(e: React.FormEvent) {
@@ -43,50 +49,62 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
         <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-text-bright">Sign in</h1>
         <p className="text-sm text-text-dim">The control plane for your team's aoe workspaces.</p>
       </div>
-      <form onSubmit={submit} className="flex flex-col gap-3">
-        <Field label="Username">
-          <Input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" />
-        </Field>
-        <Field label="Password">
-          <Input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-          />
-        </Field>
-        {error && <ErrorText>{error}</ErrorText>}
-        <Button type="submit" variant="primary" className="mt-1 w-full" disabled={busy}>
-          {busy ? "Signing in..." : "Sign in"}
+      {!providersLoaded && <p className="text-sm text-text-dim">Loading sign-in options...</p>}
+      {passwordEnabled && (
+        <form onSubmit={submit} className="flex flex-col gap-3">
+          <Field label="Username">
+            <Input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username" />
+          </Field>
+          <Field label="Password">
+            <Input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+            />
+          </Field>
+          {error && <ErrorText>{error}</ErrorText>}
+          <Button type="submit" variant="primary" className="mt-1 w-full" disabled={busy}>
+            {busy ? "Signing in..." : "Sign in"}
+          </Button>
+        </form>
+      )}
+      {passwordEnabled && ssoEnabled && (
+        <div className="flex items-center gap-3">
+          <span className="h-px flex-1 bg-border-soft" />
+          <span className="font-mono text-[11px] text-text-faint">OR</span>
+          <span className="h-px flex-1 bg-border-soft" />
+        </div>
+      )}
+      {!passwordEnabled && error && <ErrorText>{error}</ErrorText>}
+      {ssoEnabled && (
+        <Button
+          type="button"
+          variant={passwordEnabled ? undefined : "primary"}
+          className="w-full"
+          onClick={() => {
+            window.location.href = "/api/auth/oidc/login";
+          }}
+        >
+          Continue with SSO
         </Button>
-        {ssoEnabled && (
-          <>
-            <div className="flex items-center gap-3">
-              <span className="h-px flex-1 bg-border-soft" />
-              <span className="font-mono text-[11px] text-text-faint">OR</span>
-              <span className="h-px flex-1 bg-border-soft" />
-            </div>
-            <Button
-              type="button"
-              className="w-full"
-              onClick={() => {
-                window.location.href = "/api/auth/oidc/login";
-              }}
-            >
-              Continue with SSO
-            </Button>
-          </>
-        )}
-      </form>
-      <p className="text-[12.5px] leading-relaxed text-text-hint">
-        First launch? The seeded <span className="font-mono text-text-dim">admin</span> password is printed once in the
-        server log, and you will be asked to replace it.
-      </p>
+      )}
+      {providersLoaded && !passwordEnabled && !ssoEnabled && (
+        <ErrorText>Password login is disabled and SSO is not configured. Contact an administrator.</ErrorText>
+      )}
+      {passwordEnabled && (
+        <p className="text-[12.5px] leading-relaxed text-text-hint">
+          First launch? The seeded <span className="font-mono text-text-dim">admin</span> password is printed once in
+          the server log, and you will be asked to replace it.
+        </p>
+      )}
       <div className="flex flex-col items-center gap-2 text-sm text-text-dim">
-        <Link to="/forgot-password" className="hover:text-text-bright">
-          Forgot password?
-        </Link>
-        {signupEnabled && (
+        {passwordEnabled && (
+          <Link to="/forgot-password" className="hover:text-text-bright">
+            Forgot password?
+          </Link>
+        )}
+        {passwordEnabled && signupEnabled && (
           <Link to="/register" className="hover:text-text-bright">
             Create an account
           </Link>

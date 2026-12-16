@@ -15,6 +15,15 @@ use crate::rbac::Perms;
 pub const SESSION_COOKIE: &str = "cityhall_session";
 const SESSION_TTL_DAYS: i64 = 30;
 
+/// Whether username/password authentication is accepted. Local login stays on
+/// unless the operator explicitly disables it for an SSO-only deployment.
+pub fn password_login_enabled() -> bool {
+    match std::env::var("AUTH_PASSWORD_LOGIN") {
+        Ok(value) => !value.trim().eq_ignore_ascii_case("false"),
+        Err(_) => true,
+    }
+}
+
 /// `Domain` from `CITYHALL_COOKIE_DOMAIN` (empty: host-only) and `Secure` when
 /// `CITYHALL_BASE_URL` is https. Set and clear must share these.
 fn cookie_scope() -> (String, bool) {
@@ -186,10 +195,19 @@ pub async fn consume_reset_token(
     Ok(user)
 }
 
+/// Whether this user must settle a local password before using CityHall.
+/// SSO-only mode suspends the gate for OIDC-linked accounts without discarding
+/// it: the requirement returns if password login is re-enabled before the
+/// password is changed. A pre-existing local session cannot use the deployment
+/// toggle to escape its own forced change.
+pub fn password_change_required(user: &user::Model) -> bool {
+    user.must_change_password && (password_login_enabled() || user.oidc_subject.is_none())
+}
+
 /// Callers must have completed a forced password change before touching any
-/// authenticated route. RBAC (admin-only) will layer on top of this later.
+/// authenticated route, unless local passwords are disabled for SSO-only mode.
 pub fn require_active(user: &user::Model) -> Result<(), AppError> {
-    if user.must_change_password {
+    if password_change_required(user) {
         return Err(AppError::Forbidden("password change required"));
     }
     Ok(())

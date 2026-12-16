@@ -21,6 +21,7 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `SMTP_PASSWORD` | _(unset)_                        | SMTP auth password (optional).                      |
 | `SMTP_FROM_ADDRESS` | _(username)_                 | From address for outgoing mail.                     |
 | `SMTP_FROM_NAME` | _(unset)_                       | Display name for the from address (optional).       |
+| `AUTH_PASSWORD_LOGIN` | `true`                    | Set to `false` to hide and reject username/password login for [SSO-only deployments](#sso-only-deployments). |
 | `OIDC_ISSUER`   | _(unset)_                        | OIDC issuer URL. Setting it makes SSO env-managed (see below). |
 | `OIDC_CLIENT_ID` | _(unset)_                      | OIDC client id (required when `OIDC_ISSUER` is set). |
 | `OIDC_CLIENT_SECRET` | _(unset)_                  | OIDC client secret (omit for public clients).       |
@@ -244,6 +245,39 @@ Like SMTP, OIDC is configured either through `OIDC_*` environment variables
 the database). Setting `OIDC_ISSUER` switches it to env-managed. The client
 secret set through the settings page is encrypted at rest with
 `CITYHALL_SECRET_KEY` (see [Secret key](#secret-key)).
+
+### SSO-only deployments
+
+Set `AUTH_PASSWORD_LOGIN=false` and restart CityHall to require SSO. The login
+page then shows only the SSO button, and `POST /api/auth/login` returns `403`
+even for valid credentials. `GET /api/auth/providers` reports this as
+`"password": false`. The default is `true`, so existing deployments keep their
+current behavior.
+
+There is deliberately no password exception for the seeded `admin` account.
+For break-glass recovery, use the CLI with the same `DATABASE_URL` to set a new
+local password, temporarily set `AUTH_PASSWORD_LOGIN=true`, and restart:
+
+```sh
+cityhall user passwd --username admin --password 'a-new-strong-password'
+```
+
+Re-enabling password login restores it for every local account, not only
+`admin`. Disable it again after recovery. Changing this variable does not
+revoke sessions that already exist.
+
+For an account linked to SSO, a stored `must_change_password` requirement is
+suspended while password login is disabled, so SSO is not followed by an
+unusable forced password-change screen. The requirement is not erased and
+applies again if password login is re-enabled before the password is changed.
+Pre-existing local sessions still have to complete their forced change.
+
+Password change and reset/setup endpoints remain available, and existing tokens
+remain valid. This lets operators prepare recovery credentials and avoids
+breaking account-setup links, but setting a password does not bypass the login
+restriction. The SSO-only login page omits the local registration and
+forgot-password links. The self-signup setting itself is unchanged because it
+also controls first-login SSO provisioning.
 
 ### Redirect URI
 

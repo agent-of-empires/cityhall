@@ -280,6 +280,8 @@ pub struct ProvidersResponse {
     pub oidc: bool,
     /// Whether self-signup is enabled (drives the register link).
     pub signup: bool,
+    /// Whether username/password login is enabled (drives the local form).
+    pub password: bool,
 }
 
 /// `GET /api/auth/providers` — public; lets the login page decide what to show.
@@ -289,6 +291,7 @@ pub async fn providers(
     Ok(Json(ProvidersResponse {
         oidc: oidc::resolve(&db).await?.is_some(),
         signup: service::signup_enabled(&db).await?,
+        password: crate::auth::password_login_enabled(),
     }))
 }
 
