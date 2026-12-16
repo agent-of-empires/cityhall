@@ -33,6 +33,7 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `WORKSPACE_DOCKER_NETWORK` | _(unset)_             | Docker network workspaces join (no published ports); for CityHall-in-compose. |
 | `WORKSPACE_BUNDLE_ORIGIN` | _(unset)_              | Origin a *workspace* uses to reach CityHall, for fetching its config bundle (see [Workspaces](workspaces.md#workspace-configuration)). Unset means workspaces start unconfigured. |
 | `WORKSPACE_TELEMETRY_POLICY` | _(the stored setting)_ | Pins aoe telemetry for every workspace: `user_choice`, `force_on`, or `force_off` (see [Workspaces](workspaces.md#telemetry)). Any other value fails startup. |
+| `WORKSPACE_ENV_FILE` | _(unset)_ | `KEY=VALUE` file whose entries are added to every workspace's environment, overriding an agent credential of the same name. Lets an operator supply a gateway pair (e.g. `OPENAI_BASE_URL` beside `OPENAI_API_KEY`) that the credential catalog cannot express. Read at each reconcile; a changed file recreates workspaces through the existing env fingerprint. |
 | `WORKSPACE_K8S_NAMESPACE` | _(pod namespace)_      | Namespace workspace objects are created in. |
 | `WORKSPACE_K8S_VOLUME_SIZE` | `20Gi`               | PVC size per workspace; it holds the whole `$HOME`. Raising it grows existing PVCs if the StorageClass has `allowVolumeExpansion` (see [Workspaces](workspaces.md#the-home-volume)). |
 | `WORKSPACE_K8S_STORAGE_CLASS` | _(cluster default)_ | Storage class for workspace PVCs. |
