@@ -14,34 +14,34 @@
 
 use std::path::Path;
 
+use crate::error::AppError;
+
 /// Names the `KEY=VALUE` file whose entries every workspace receives.
 pub const ENV_FILE_VAR: &str = "WORKSPACE_ENV_FILE";
 
-/// The configured extra variables, in file order. Empty when unset, when the
-/// file cannot be read, or when it holds no entries; a failure is reported so
-/// an operator notices instead of silently starting workspaces without it.
-pub fn extra() -> Vec<(String, String)> {
+/// The configured extra variables, in file order. Empty when unset or when the
+/// file holds no entries. A configured but unreadable file fails reconciliation
+/// rather than looking like an intentional removal and recreating a working
+/// workspace without its operator-provided environment.
+pub fn extra() -> Result<Vec<(String, String)>, AppError> {
     let Some(path) = std::env::var_os(ENV_FILE_VAR) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let path = Path::new(&path);
     if path.as_os_str().is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     read(path)
 }
 
-fn read(path: &Path) -> Vec<(String, String)> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text),
-        Err(e) => {
-            tracing::warn!(
-                path = %path.display(),
-                "{ENV_FILE_VAR} could not be read, starting workspaces without it: {e}"
-            );
-            Vec::new()
-        }
-    }
+fn read(path: &Path) -> Result<Vec<(String, String)>, AppError> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        AppError::WorkspaceUnavailable(format!(
+            "{ENV_FILE_VAR} could not be read ({}): {e}; refusing to reconcile workspaces without its configured environment",
+            path.display()
+        ))
+    })?;
+    Ok(parse(&text))
 }
 
 /// Parse `KEY=VALUE` lines. Blank lines and `#` comments are skipped; a line
@@ -104,13 +104,29 @@ mod tests {
             std::thread::current().id()
         ));
         std::fs::write(&path, "OPENAI_BASE_URL=https://one.example/v1\n").unwrap();
-        let first = crate::agent_credentials::AgentEnv::default().merge_operator(read(&path));
+        let first =
+            crate::agent_credentials::AgentEnv::default().merge_operator(read(&path).unwrap());
 
         std::fs::write(&path, "OPENAI_BASE_URL=https://two.example/v1\n").unwrap();
-        let second = crate::agent_credentials::AgentEnv::default().merge_operator(read(&path));
+        let second =
+            crate::agent_credentials::AgentEnv::default().merge_operator(read(&path).unwrap());
 
         std::fs::remove_file(&path).unwrap();
         assert_eq!(first.pairs.len(), 1);
         assert_ne!(first.fingerprint, second.fingerprint);
+    }
+
+    #[test]
+    fn an_unreadable_file_fails_instead_of_removing_environment() {
+        let path = std::env::temp_dir().join(format!(
+            "cityhall-missing-workspace-env-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let error = read(&path).unwrap_err();
+
+        assert!(matches!(error, AppError::WorkspaceUnavailable(_)));
+        assert!(error.to_string().contains(ENV_FILE_VAR));
+        assert!(error.to_string().contains("refusing to reconcile"));
     }
 }

@@ -503,7 +503,7 @@ pub async fn ensure_started(state: &AppState, user_id: i32) -> Result<Endpoint, 
     // created or reconciled, not on the cache-hit path above.
     spec.agent_env = crate::agent_credentials::materialize(&state.db, user_id)
         .await?
-        .merge_operator(crate::workspace_env::extra());
+        .merge_operator(crate::workspace_env::extra()?);
     spec.mode = resolve_mode(state, user_id).await?;
     let token = Secret::new(decrypt_daemon_token(&row)?);
     spec.daemon_token = Some(token.clone());
@@ -554,7 +554,7 @@ pub async fn restart_if_running(state: &AppState, user_id: i32) -> Result<(), Ap
     spec.bundle = build_spec(&cfg, &row)?.bundle;
     spec.agent_env = crate::agent_credentials::materialize(&state.db, user_id)
         .await?
-        .merge_operator(crate::workspace_env::extra());
+        .merge_operator(crate::workspace_env::extra()?);
     spec.mode = resolve_mode(state, user_id).await?;
     // An explicit restart is where a changed mode reaches a running workspace.
     spec.apply_mode_to_running = true;
