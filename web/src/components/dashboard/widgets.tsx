@@ -70,7 +70,9 @@ export function SystemUsageWidget({ data }: { data: Dashboard }) {
         </div>
       ) : (
         <p className="text-xs text-text-hint">
-          Set <span className="font-mono text-text-dim">SYSTEM_METRICS_DISK_PATH</span> to report a filesystem.
+          Set <span className="font-mono text-text-dim">SYSTEM_METRICS_DISK_PATH</span> to report a filesystem. In
+          Docker, also mount the host path into the CityHall container, for example{" "}
+          <span className="font-mono text-text-dim">-v /var/lib/docker:/var/lib/docker:ro</span>.
         </p>
       )}
     </div>
