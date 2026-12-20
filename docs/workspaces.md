@@ -344,10 +344,10 @@ inside a workspace are attributed correctly. Tokens are encrypted with
 `CITYHALL_SECRET_KEY`, are never returned to a client once stored, and are
 removed with the user's account.
 
-Per user rather than one shared deployment credential: attribution is correct at
-the push level, and deleting an account revokes exactly that person's access. A
-user who has not set one can still work with public repos; a private clone fails
-with git's own error in the workspace.
+Per user by default: attribution is correct at the push level, and deleting an
+account revokes exactly that person's access. An environment can
+[share one](#shared-access) instead. A user with neither can still work with
+public repos; a private clone fails with git's own error in the workspace.
 
 #### SSH keys
 
@@ -382,6 +382,39 @@ until it is upgraded.
 | Variable | Default | Purpose |
 | -------- | ------- | ------- |
 | `WORKSPACE_BUNDLE_ORIGIN` | _(unset)_ | Origin a workspace uses to reach CityHall. Unset disables config provisioning. |
+
+### Shared access
+
+An environment can share agent keys and one git login (HTTPS) with everybody in
+it, so a new person can start without bringing their own. An admin sets them on
+the environment's page, under **Shared access**.
+
+**Everybody in the environment can read them**: they are in the workspace, where
+an agent or a shell can print them. CityHall says so with the number of people,
+and records who saved each one. It cannot limit what is done with them, so:
+
+- set a spending limit on a shared key at its provider,
+- use an account made for this as the git login, with access to these projects
+  only,
+- change both when someone leaves. After a person with a workspace is deleted,
+  the environment's page asks for it until a new secret is saved.
+
+Which credential a workspace gets, the first that exists:
+
+1. for an agent key, the server's `WORKSPACE_ENV_FILE`
+2. the person's own, from **Account**
+3. the shared one
+
+This is decided per provider: a person with their own Claude subscription token
+does not get the shared Anthropic API key beside it. aoe takes one git login, so
+a person's own replaces the shared one even when it is for another host.
+
+Commits carry the person's name either way. The git host shows a push through the
+shared login under that login.
+
+A change applies at a workspace's next start. Removing a shared git login does not
+take it back: aoe keeps the login it was given on the workspace's volume, so
+revoke the token at the git host.
 
 ### Coding agents
 
@@ -494,7 +527,7 @@ the above.
 
 Coding agents inside a workspace need their own provider credentials. A user
 sets theirs under **Account**; an admin can also set them for someone else from
-**Workspaces**, which is how a workspace can be handed over ready to use. They
+**Workspaces**, or [share one with a whole environment](#shared-access). They
 are optional: a workspace with none configured starts exactly as before, and the
 user can add theirs the first time they need one.
 

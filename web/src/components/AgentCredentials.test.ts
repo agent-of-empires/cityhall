@@ -7,6 +7,7 @@ const CREDENTIAL: AgentCredential = {
   label: "Anthropic API key (Claude)",
   value_set: false,
   usable: false,
+  shared: false,
 };
 
 // There is no @testing-library/react in this repo, so these cover the two

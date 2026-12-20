@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { AvailableAgent, Environment } from "./api";
-import { docForAgents, environmentSummary, nameFromRemote, shortRemote, toggleAgent } from "./environments";
+import type { AvailableAgent, Environment, SharedAccess, StoredSecret } from "./api";
+import {
+  docForAgents,
+  environmentSummary,
+  nameFromRemote,
+  readersWarning,
+  sharingAdvice,
+  shortRemote,
+  suggestedKey,
+  toggleAgent,
+} from "./environments";
 
 const CATALOG: AvailableAgent[] = [
   { name: "claude", label: "Claude" },
@@ -68,5 +77,37 @@ describe("remotes", () => {
     expect(nameFromRemote("git@github.com:acme/my.site.git")).toBe("my.site");
     expect(nameFromRemote("https://github.com/acme/api/")).toBe("api");
     expect(nameFromRemote("")).toBe("");
+  });
+});
+
+describe("shared access", () => {
+  it("names the real number of readers and what they can read", () => {
+    expect(readersWarning(8, { keys: 1, login: true })).toBe("All 8 people here can read this key and this login.");
+    expect(readersWarning(1, { keys: 2, login: false })).toBe("The one person here can read these keys.");
+    expect(readersWarning(0, { keys: 0, login: true })).toBe("Everyone who gets this environment can read this login.");
+  });
+
+  it("advises only on what is shared", () => {
+    expect(sharingAdvice({ keys: 1, login: false })).toBe(
+      "Set a spending limit at the provider. When someone leaves, change it.",
+    );
+    expect(sharingAdvice({ keys: 0, login: true })).not.toContain("spending");
+    expect(sharingAdvice({ keys: 1, login: true })).toContain("change both.");
+    expect(sharingAdvice({ keys: 2, login: true })).toContain("change all of them.");
+  });
+
+  it("offers the key of a ticked agent that has none yet", () => {
+    const stored = {} as StoredSecret;
+    const access = (taken: string[]) =>
+      ({
+        agent_keys: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"].map((env_var) => ({
+          env_var,
+          label: env_var,
+          stored: taken.includes(env_var) ? stored : null,
+        })),
+      }) as SharedAccess;
+    expect(suggestedKey(access([]), ["codex"])).toBe("OPENAI_API_KEY");
+    expect(suggestedKey(access(["ANTHROPIC_API_KEY"]), ["claude", "gemini"])).toBe("GEMINI_API_KEY");
+    expect(suggestedKey(access(["ANTHROPIC_API_KEY"]), [])).toBe("OPENAI_API_KEY");
   });
 });

@@ -80,7 +80,7 @@ cargo run -- user delete --username bob
 
 Inspect and re-encrypt the secrets CityHall stores: the SMTP password, the OIDC
 client secret, and every user's git credentials (HTTPS token and SSH key) and
-agent credentials, and every workspace's daemon token. See
+agent credentials, every workspace's daemon token, and what environments share. See
 [Rotating the key](configuration.md#rotating-the-key) for the full procedure.
 
 ### `secrets status`
@@ -99,6 +99,8 @@ git credentials             4        3               1       0           0
 git SSH keys                2        2               0       0           0
 agent credentials           7        7               0       0           0
 workspace daemon tokens     3        3               0       0           0
+shared agent keys           1        1               0       0           0
+shared git logins           1        1               0       0           0
 ```
 
 | Column           | Meaning                                                                                       |

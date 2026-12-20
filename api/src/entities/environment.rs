@@ -21,6 +21,9 @@ pub struct Model {
     /// canonical form produced by `crate::agents::canonicalize`. Empty means
     /// users install their own.
     pub agents: String,
+    /// When somebody who could read the shared access last left; see
+    /// `crate::shared_access::person_leaves`.
+    pub person_left_at: Option<DateTimeUtc>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

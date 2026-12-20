@@ -300,6 +300,29 @@ export interface Environment {
   bundle_updated_at: string | null;
 }
 
+/// What is known about a stored shared secret without showing it.
+export interface StoredSecret {
+  /// False when the value no longer decrypts.
+  usable: boolean;
+  set_by: string;
+  updated_at: string;
+  /// Somebody who could read it has left since it was saved.
+  person_left: boolean;
+}
+
+export interface SharedAgentKey {
+  env_var: string;
+  label: string;
+  stored: StoredSecret | null;
+}
+
+/// The agent keys and git login everybody in an environment shares.
+export interface SharedAccess {
+  secret_key_available: boolean;
+  agent_keys: SharedAgentKey[]; // the whole catalog
+  git_login: { host: string; username: string; stored: StoredSecret } | null;
+}
+
 /// Absent fields stay as they are.
 export type EnvironmentUpdate = Partial<Pick<Environment, "name" | "bundle" | "agents">>;
 
@@ -329,6 +352,8 @@ export interface GitCredential {
   host: string;
   username: string;
   token_set: boolean;
+  /// Host of the login the environment shares, used while there is no own one.
+  shared_host: string | null;
   secret_key_available: boolean;
 }
 
@@ -350,6 +375,8 @@ export interface AgentCredential {
   value_set: boolean;
   // false with value_set true means the stored value no longer decrypts.
   usable: boolean;
+  /// The environment shares one for this variable.
+  shared: boolean;
 }
 
 export interface AgentCredentials {
@@ -434,7 +461,11 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
-  deleteUser: (id: number) => request<{ deleted: boolean }>(`/users/${id}`, { method: "DELETE" }),
+  deleteUser: (id: number) =>
+    // The environment whose shared access the person could read, if any.
+    request<{ deleted: boolean; change_shared_access: { id: number; name: string } | null }>(`/users/${id}`, {
+      method: "DELETE",
+    }),
   listRoles: () => request<Role[]>("/roles"),
   listPermissions: () => request<PermissionEntry[]>("/permissions"),
   createRole: (input: { name: string; description: string | null; permissions: string[] }) =>
@@ -524,6 +555,23 @@ export const api = {
   updateEnvironment: (id: number, patch: EnvironmentUpdate) =>
     request<Environment>(`/environments/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteEnvironment: (id: number) => request<{ deleted: boolean }>(`/environments/${id}`, { method: "DELETE" }),
+  getSharedAccess: (id: number) => request<SharedAccess>(`/environments/${id}/shared-access`),
+  putSharedAgentKey: (id: number, envVar: string, value: string) =>
+    request<SharedAccess>(`/environments/${id}/shared-access/agent-keys/${encodeURIComponent(envVar)}`, {
+      method: "PUT",
+      body: JSON.stringify({ value }),
+    }),
+  deleteSharedAgentKey: (id: number, envVar: string) =>
+    request<SharedAccess>(`/environments/${id}/shared-access/agent-keys/${encodeURIComponent(envVar)}`, {
+      method: "DELETE",
+    }),
+  putSharedGitLogin: (id: number, login: { host: string; username: string; token: string }) =>
+    request<SharedAccess>(`/environments/${id}/shared-access/git-login`, {
+      method: "PUT",
+      body: JSON.stringify(login),
+    }),
+  deleteSharedGitLogin: (id: number) =>
+    request<SharedAccess>(`/environments/${id}/shared-access/git-login`, { method: "DELETE" }),
   getSetupState: () => request<SetupState>("/settings/setup"),
   updateSetupState: (update: SetupState) =>
     request<SetupState>("/settings/setup", {

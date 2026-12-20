@@ -8,7 +8,7 @@ use sea_orm::sea_query::Expr;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 
 use crate::crypto::Secret;
-use crate::entities::{user, workspace, workspace_settings};
+use crate::entities::{environment, user, workspace, workspace_settings};
 use crate::environments;
 use crate::error::AppError;
 use crate::orchestrator::{
@@ -288,6 +288,18 @@ pub async fn rotate_bundle_token(db: &DatabaseConnection, user_id: i32) -> Resul
     Ok(())
 }
 
+/// [`rotate_bundle_token`] for everybody in `environment`, whose shared git login
+/// is part of what their tokens protect.
+pub async fn rotate_bundle_tokens_of(
+    db: &DatabaseConnection,
+    environment: &environment::Model,
+) -> Result<(), AppError> {
+    for user_id in environments::people(db, environment).await? {
+        rotate_bundle_token(db, user_id).await?;
+    }
+    Ok(())
+}
+
 /// A fresh daemon token: 32 random bytes as 64 lowercase hex characters. aoe
 /// only adopts a `--auth token` value of exactly 64 (or 32) hex or lowercase
 /// letters, so `crate::auth::random_token` (mixed-case alphanumeric) does not
@@ -394,6 +406,19 @@ pub fn build_spec(
         mode: WorkspaceMode::Composer,
         apply_mode_to_running: false,
     })
+}
+
+/// The credentials `user_id`'s workspace starts with: the server's file first,
+/// then their own, then the ones their environment shares.
+async fn agent_env_for(
+    db: &DatabaseConnection,
+    user_id: i32,
+) -> Result<crate::agent_credentials::AgentEnv, AppError> {
+    let environment = environments::for_user_id(db, user_id).await?;
+    Ok(crate::agent_credentials::materialize(db, user_id)
+        .await?
+        .merge_operator(crate::workspace_env::extra()?)
+        .with_shared(crate::shared_access::agent_keys(db, environment.id).await?))
 }
 
 /// The agents `user_id`'s workspace arrives with. Already canonical on the way
@@ -506,9 +531,7 @@ pub async fn ensure_started(state: &AppState, user_id: i32) -> Result<Endpoint, 
     spec.bundle = build_spec(&cfg, &row)?.bundle;
     // Only materialize credentials once a container is actually about to be
     // created or reconciled, not on the cache-hit path above.
-    spec.agent_env = crate::agent_credentials::materialize(&state.db, user_id)
-        .await?
-        .merge_operator(crate::workspace_env::extra()?);
+    spec.agent_env = agent_env_for(&state.db, user_id).await?;
     spec.agents = agents_for(&state.db, user_id).await?;
     spec.mode = resolve_mode(state, user_id).await?;
     let token = Secret::new(decrypt_daemon_token(&row)?);
@@ -558,9 +581,7 @@ pub async fn restart_if_running(state: &AppState, user_id: i32) -> Result<(), Ap
     // while this restart was queued is not overwritten by a stale token.
     let row = get_or_create(&state.db, user_id).await?;
     spec.bundle = build_spec(&cfg, &row)?.bundle;
-    spec.agent_env = crate::agent_credentials::materialize(&state.db, user_id)
-        .await?
-        .merge_operator(crate::workspace_env::extra()?);
+    spec.agent_env = agent_env_for(&state.db, user_id).await?;
     spec.agents = agents_for(&state.db, user_id).await?;
     spec.mode = resolve_mode(state, user_id).await?;
     // An explicit restart is where a changed mode reaches a running workspace.
