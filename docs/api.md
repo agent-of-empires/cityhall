@@ -705,10 +705,13 @@ keys, not on agent output.
 ### `GET /api/workspaces/me`
 
 Requires `workspaces.use`. The caller's own workspace plus the origin browsers
-use to reach the workspace proxy. `restart_pending` is as in
-`GET /api/workspaces`. `contents` is what the person finds in it, as in
+use to reach the workspace proxy. `mode` and `restart_pending` are as in
+`GET /api/workspaces`; `running_mode` is the mode it runs in now, or `null` when
+it is not running or CityHall cannot tell. `contents` is what the person finds in it, as in
 `GET /api/environments/choices`, except that `agent_ready` counts their own keys
-too; it is `null` when it could not be read:
+too; it is `null` when it could not be read. Without `WORKSPACE_BUNDLE_ORIGIN`
+a workspace never gets its environment's document, so both then show no projects
+and the agent aoe starts with:
 
 ```json
 {
@@ -721,6 +724,9 @@ too; it is `null` when it could not be read:
   },
   "pinned_version": null,
   "effective_version": "v0.5.0",
+  "mode": "composer",
+  "mode_note": null,
+  "running_mode": null,
   "restart_pending": false,
   "proxy_origin": "http://127.0.0.1:3001"
 }

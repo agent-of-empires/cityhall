@@ -614,7 +614,8 @@ function MemberWorkspace({ me }: { me: Me }) {
   const [mode, setMode] = useState<string | null>(null);
   const [restartPending, setRestartPending] = useState(false);
   const [fullMode, setFullMode] = useState(false);
-  const [contents, setContents] = useState<WorkspaceContents | null>(null);
+  // undefined while it loads, null when the server could not tell.
+  const [contents, setContents] = useState<WorkspaceContents | null>();
   // null until known, so nothing is asked for that is already there.
   const [gitMissing, setGitMissing] = useState<boolean | null>(null);
   const [firstRunOpen, setFirstRunOpen] = useState(false);
@@ -626,10 +627,10 @@ function MemberWorkspace({ me }: { me: Me }) {
         setProxyOrigin(w.proxy_origin);
         setMode(modeText(w.mode, w.mode_note));
         setRestartPending(w.restart_pending);
-        setFullMode(w.mode === "full");
-        setContents(w.contents);
+        setFullMode((w.running_mode ?? w.mode) === "full");
+        setContents(w.contents ?? null);
       })
-      .catch(() => {});
+      .catch(() => setContents(null));
   }, []);
 
   useEffect(() => {
@@ -641,15 +642,17 @@ function MemberWorkspace({ me }: { me: Me }) {
   }, []);
 
   // Both at once, so the guide does not grow a step while it is being read.
-  const known = contents !== null && gitMissing !== null;
+  const known = contents !== undefined && gitMissing !== null;
   const missing: Missing = {
     git: gitMissing === true,
     agent: contents?.agent_ready === false,
   };
 
   useEffect(() => {
-    if (known && !me.onboarding_dismissed && !onboardingDismissedInSession.has(me.id)) setFirstRunOpen(true);
-  }, [known, me.id, me.onboarding_dismissed]);
+    // Without the contents it would miss its first step and not come back.
+    if (known && contents && !me.onboarding_dismissed && !onboardingDismissedInSession.has(me.id))
+      setFirstRunOpen(true);
+  }, [known, contents, me.id, me.onboarding_dismissed]);
 
   function openWorkspace() {
     if (proxyOrigin) window.open(`${proxyOrigin}/?cityhall_ws_exit=1`, "_blank", "noopener");
@@ -695,7 +698,7 @@ function MemberWorkspace({ me }: { me: Me }) {
             </Button>
           </div>
 
-          {contents && (
+          {contents !== undefined && (
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
                 <SectionLabel>In your workspace</SectionLabel>
@@ -703,7 +706,13 @@ function MemberWorkspace({ me }: { me: Me }) {
                   Show me how to start
                 </Button>
               </div>
-              <WorkspaceContentsList contents={contents} />
+              {contents ? (
+                <WorkspaceContentsList contents={contents} />
+              ) : (
+                <p className="m-0 text-[13px] text-text-dim">
+                  CityHall could not read this. Reload the page to try again.
+                </p>
+              )}
             </div>
           )}
 
@@ -724,7 +733,7 @@ function MemberWorkspace({ me }: { me: Me }) {
                   <code className="font-mono text-xs">git@</code> remotes
                 </ChecklistRow>
               )}
-              {missing.agent && <ChecklistRow>Add your key for {contents.agent}</ChecklistRow>}
+              {missing.agent && <ChecklistRow>Add your key for {contents?.agent}</ChecklistRow>}
             </div>
           )}
         </div>

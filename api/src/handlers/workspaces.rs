@@ -10,8 +10,8 @@ use crate::entities::{role, workspace, workspace_settings};
 use crate::environments;
 use crate::error::AppError;
 use crate::orchestrator::{
-    binary_key, render_image, telemetry_policy_override, TelemetryPolicy, WorkspaceMode,
-    WorkspaceRuntime, WorkspaceStatus,
+    binary_key, bundle_url, render_image, telemetry_policy_override, TelemetryPolicy,
+    WorkspaceMode, WorkspaceRuntime, WorkspaceStatus,
 };
 use crate::proxy;
 use crate::rbac::Perms;
@@ -238,7 +238,7 @@ pub async fn me(
     };
     // Only tells the person what they will find, so it must not keep the page,
     // and with it the way into the workspace, from loading.
-    let contents = super::environments::contents(&state.db, &caller.user)
+    let contents = super::environments::contents(&state.db, &caller.user, bundle_url().is_some())
         .await
         .inspect_err(|e| tracing::warn!("could not read what the workspace contains: {e:?}"))
         .ok();
@@ -249,6 +249,7 @@ pub async fn me(
         "effective_version": effective,
         "mode": mode,
         "mode_note": mode_note,
+        "running_mode": running,
         "restart_pending": workspaces::restart_pending(running, mode),
         "proxy_origin": proxy::public_origin(&headers),
     })))

@@ -242,11 +242,13 @@ export interface MyWorkspace {
   effective_version: string | null;
   mode: WorkspaceMode;
   mode_note: string | null;
+  /** null when it is not running, or the server could not tell. */
+  running_mode: WorkspaceMode | null;
   /** Running in a different mode than `mode`; applies on restart. */
   restart_pending: boolean;
   proxy_origin: string;
-  /** null when the server could not read it. */
-  contents: WorkspaceContents | null;
+  /** null when the server could not read it, absent from an older one. */
+  contents?: WorkspaceContents | null;
 }
 
 export interface WorkspaceContents {

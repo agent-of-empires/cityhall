@@ -217,9 +217,9 @@ fn fingerprint(pairs: &[(String, Secret)]) -> String {
 
 /// Load and decrypt `user_id`'s credentials.
 ///
-/// Called on the reconcile path only, never before the endpoint cache lookup:
-/// the proxy calls `ensure_started` for every request and almost always returns
-/// a cached address, so decrypting here would run a query and several AES-GCM
+/// Never called before the endpoint cache lookup: the proxy calls
+/// `ensure_started` for every request and almost always returns a cached
+/// address, so decrypting here would run a query and several AES-GCM
 /// decryptions per proxied request for a value used only when a container is
 /// actually created.
 ///

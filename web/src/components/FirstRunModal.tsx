@@ -24,22 +24,20 @@ export function FirstRunModal({
   onFinish,
 }: {
   proxyOrigin: string | null;
-  contents: WorkspaceContents;
+  /** null when the server could not tell. */
+  contents: WorkspaceContents | null;
   missing: Missing;
   /** Whether the workspace has a terminal. */
   fullMode: boolean;
   onFinish: () => void;
 }) {
-  const login = TERMINAL_LOGIN[contents.agent];
+  const agent = contents?.agent ?? "";
+  const login = TERMINAL_LOGIN[agent];
   const steps = [
-    <ContentsStep key="contents" contents={contents} />,
+    ...(contents ? [<ContentsStep key="contents" contents={contents} />] : []),
     <StartStep key="start" />,
-    ...(missing.git || missing.agent
-      ? [<ConnectAccountsStep key="connect" missing={missing} agent={contents.agent} />]
-      : []),
-    ...(missing.agent && fullMode && login
-      ? [<TerminalLoginStep key="terminal" agent={contents.agent} command={login} />]
-      : []),
+    ...(missing.git || missing.agent ? [<ConnectAccountsStep key="connect" missing={missing} agent={agent} />] : []),
+    ...(missing.agent && fullMode && login ? [<TerminalLoginStep key="terminal" agent={agent} command={login} />] : []),
   ];
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
