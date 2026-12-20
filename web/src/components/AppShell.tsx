@@ -1,10 +1,10 @@
 import clsx from "clsx";
-import { Boxes, ExternalLink, LayoutDashboard, LogOut, Settings, Shield, Users } from "lucide-react";
-import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { Boxes, ExternalLink, LayoutDashboard, LogOut, Menu, Settings, Shield, Users, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { api, can, type Me } from "../lib/api";
 import { SETTINGS_TABS } from "../lib/settingsTabs";
-import { IconButton } from "./ui";
+import { backdropClass, IconButton, SectionLabel, useModalFocus } from "./ui";
 
 type NavItem = {
   to: string;
@@ -76,28 +76,65 @@ function useNavGroups(me: Me): NavGroup[] {
   return groups;
 }
 
+/** One row of the menu; a tap target on a phone. */
+function rowClass(active: boolean) {
+  return clsx(
+    "flex items-center gap-2.5 rounded-md px-3 py-1.5 text-sm transition-colors max-md:min-h-11 max-md:text-[15px]",
+    "focus-visible:ring-2 focus-visible:ring-accent-hover focus-visible:outline-none",
+    active ? "bg-surface-active text-text-bright" : "text-text-dim hover:bg-surface-hover hover:text-text",
+  );
+}
+
 function NavRow({ item, active }: { item: NavItem; active: boolean }) {
   const Icon = item.icon;
   return (
-    <NavLink
-      to={item.to}
-      className={clsx(
-        "flex items-center gap-2.5 border-l-2 px-[18px] py-[7px] text-[13.5px] transition-colors",
-        active
-          ? "border-accent bg-surface-active font-medium text-text-bright"
-          : "border-transparent text-text-dim hover:bg-surface-hover hover:text-text",
-      )}
-    >
+    <NavLink to={item.to} className={rowClass(active)}>
       <Icon size={15} />
       <span className="flex-1">{item.label}</span>
-      {item.badge !== undefined && <span className="font-mono text-[11px] text-text-faint">{item.badge}</span>}
+      {item.badge !== undefined && <span className="text-[13px] text-text-hint">{item.badge}</span>}
     </NavLink>
+  );
+}
+
+/** The menu on a phone: the sidebar, over the page. Mounted only while open. */
+function PhoneMenu({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null);
+  useModalFocus(panel, onClose);
+
+  // Turning a tablet can reach the width where the sidebar is always there.
+  useEffect(() => {
+    const wide = window.matchMedia("(width >= 48rem)");
+    wide.addEventListener("change", onClose);
+    return () => wide.removeEventListener("change", onClose);
+  }, [onClose]);
+
+  return (
+    <div className={clsx(backdropClass, "md:hidden")} onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        ref={panel}
+        id="phone-menu"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Menu"
+        tabIndex={-1}
+        className="relative flex h-full w-[min(85vw,400px)] flex-col bg-canvas shadow-2xl focus:outline-none"
+      >
+        {children}
+        <IconButton onClick={onClose} aria-label="Close menu" className="absolute top-2.5 right-2">
+          <X size={18} />
+        </IconButton>
+      </div>
+    </div>
   );
 }
 
 export function AppShell({ me, onLogout }: { me: Me; onLogout: () => Promise<void> }) {
   const groups = useNavGroups(me);
-  const { pathname } = useLocation();
+  const { pathname, key } = useLocation();
+  // Open for the page it was opened on, so going anywhere closes it.
+  const [menuOpenAt, setMenuOpenAt] = useState<string | null>(null);
+  const menuOpen = menuOpenAt === key;
+  const closeMenu = useCallback(() => setMenuOpenAt(null), []);
   const [workspaceOrigin, setWorkspaceOrigin] = useState<string | null>(null);
 
   useEffect(() => {
@@ -113,91 +150,86 @@ export function AppShell({ me, onLogout }: { me: Me; onLogout: () => Promise<voi
     await onLogout();
   }
 
-  return (
-    <div className="flex h-full min-h-0">
-      <aside className="flex w-[244px] shrink-0 flex-col border-r border-border-soft bg-surface">
-        <div className="flex h-14 items-center gap-2.5 border-b border-border-soft px-[18px]">
-          <img src="/logo.svg" alt="" className="h-[21px] w-[21px]" />
-          <span className="font-mono text-sm font-semibold text-text-bright">CityHall</span>
-        </div>
+  const menu = (
+    <>
+      <div className="flex h-14 shrink-0 items-center gap-2.5 px-5 max-md:h-16">
+        <img src="/logo.svg" alt="" className="h-[21px] w-[21px]" />
+        <span className="text-sm font-semibold text-text-bright max-md:text-base">CityHall</span>
+      </div>
 
-        <nav className="flex-1 overflow-y-auto py-3">
-          {groups.map((group, i) => (
-            <div key={group.label ?? i}>
-              {group.label && (
-                <div
-                  className={clsx(
-                    "px-[18px] pb-[5px] font-mono text-[10px] tracking-[0.14em] text-text-faint uppercase",
-                    i === 0 ? "pt-2.5" : "pt-3.5",
-                  )}
-                >
-                  {group.label}
+      <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+        {groups.map((group, i) => (
+          <div key={group.label ?? i} className="mb-4">
+            {group.label && <SectionLabel className="mb-1.5 px-3">{group.label}</SectionLabel>}
+            {group.items.map((item) => {
+              const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
+              return (
+                <div key={item.to}>
+                  <NavRow item={item} active={active} />
+                  {active &&
+                    item.children?.map((child) => (
+                      <NavLink
+                        key={child.to}
+                        to={child.to}
+                        className={({ isActive }) =>
+                          clsx(rowClass(false), "pl-[37px]", isActive && "text-text-bright!")
+                        }
+                      >
+                        {child.label}
+                      </NavLink>
+                    ))}
                 </div>
-              )}
-              {group.items.map((item) => {
-                const active = pathname === item.to || pathname.startsWith(`${item.to}/`);
-                return (
-                  <div key={item.to}>
-                    <NavRow item={item} active={active} />
-                    {active &&
-                      item.children?.map((child) => (
-                        <NavLink
-                          key={child.to}
-                          to={child.to}
-                          className={({ isActive }) =>
-                            clsx(
-                              "block border-l-2 py-[5px] pr-[18px] pl-[45px] text-[12.5px] transition-colors",
-                              isActive
-                                ? "border-accent bg-surface-active text-text-bright"
-                                : "border-transparent text-text-dim hover:text-text",
-                            )
-                          }
-                        >
-                          {child.label}
-                        </NavLink>
-                      ))}
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-        </nav>
-
-        <div className="border-t border-border-soft px-3 py-2.5">
-          {workspaceOrigin && (
-            <a
-              // The exit param ends any admin access to another user's
-              // workspace first, so this link always opens YOUR workspace.
-              href={`${workspaceOrigin}/?cityhall_ws_exit=1`}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-2.5 rounded-md px-1.5 py-1.5 text-[13px] text-text-dim transition-colors hover:bg-surface-hover hover:text-text"
-            >
-              <ExternalLink size={15} />
-              Open workspace
-            </a>
-          )}
-          <div className="flex items-center gap-1">
-            <NavLink
-              to="/account"
-              className={({ isActive }) =>
-                clsx(
-                  "flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-[13px] transition-colors hover:bg-surface-hover",
-                  isActive ? "text-text-bright" : "text-text-dim hover:text-text",
-                )
-              }
-            >
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-soft font-mono text-[10px] font-medium text-accent uppercase">
-                {me.username.slice(0, 1)}
-              </span>
-              <span className="truncate">{me.username}</span>
-            </NavLink>
-            <IconButton onClick={logout} aria-label="Log out" title="Log out">
-              <LogOut size={15} />
-            </IconButton>
+              );
+            })}
           </div>
+        ))}
+      </nav>
+
+      <div className="shrink-0 px-2 py-2.5 max-md:pb-[max(10px,env(safe-area-inset-bottom))]">
+        {workspaceOrigin && (
+          <a
+            // The exit param ends any admin access to another user's
+            // workspace first, so this link always opens YOUR workspace.
+            href={`${workspaceOrigin}/?cityhall_ws_exit=1`}
+            target="_blank"
+            rel="noreferrer"
+            className={rowClass(false)}
+          >
+            <ExternalLink size={15} />
+            Open workspace
+          </a>
+        )}
+        <div className="flex items-center gap-1">
+          <NavLink to="/account" className={({ isActive }) => clsx(rowClass(isActive), "min-w-0 flex-1")}>
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-medium text-accent-bright uppercase">
+              {me.username.slice(0, 1)}
+            </span>
+            <span className="truncate">{me.username}</span>
+          </NavLink>
+          <IconButton onClick={logout} aria-label="Log out" title="Log out">
+            <LogOut size={15} />
+          </IconButton>
         </div>
-      </aside>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="relative flex h-full min-h-0">
+      <aside className="flex w-[220px] shrink-0 flex-col max-md:hidden">{menu}</aside>
+      {/* Sits in the space PageHeader leaves for it, and stays put across pages
+          so focus has somewhere to return to. */}
+      <button
+        type="button"
+        aria-label="Open menu"
+        aria-haspopup="dialog"
+        aria-expanded={menuOpen}
+        onClick={() => setMenuOpenAt(key)}
+        className="absolute top-2.5 left-3 flex size-11 items-center justify-center rounded-full border border-border/60 bg-surface-raised text-text shadow-md focus-visible:ring-2 focus-visible:ring-accent-hover focus-visible:outline-none md:hidden"
+      >
+        <Menu size={18} />
+      </button>
+      {menuOpen && <PhoneMenu onClose={closeMenu}>{menu}</PhoneMenu>}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Outlet />
@@ -206,20 +238,24 @@ export function AppShell({ me, onLogout }: { me: Me; onLogout: () => Promise<voi
   );
 }
 
-/** The 56px header inside the content column: page title, meta, page actions. */
+/** The header inside the content column: page title, meta, page actions. On a
+    phone it leaves room on the left for the menu button. */
 export function PageHeader({ title, meta, actions }: { title: ReactNode; meta?: ReactNode; actions?: ReactNode }) {
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border-soft px-[26px]">
-      <div className="flex min-w-0 items-baseline gap-2.5">
-        <h1 className="truncate text-[17px] font-semibold tracking-[-0.01em] text-text-bright">{title}</h1>
-        {meta && <span className="truncate font-mono text-[11.5px] text-text-faint">{meta}</span>}
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 px-[26px] max-md:h-16 max-md:gap-2 max-md:pr-3 max-md:pl-[68px]">
+      <div className="flex min-w-0 items-baseline gap-2.5 max-md:flex-col max-md:gap-0">
+        <h1 className="max-w-full truncate text-lg font-semibold text-text-bright max-md:leading-tight">{title}</h1>
+        {meta && <span className="max-w-full truncate text-[13px] text-text-hint max-md:leading-tight">{meta}</span>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
     </header>
   );
 }
 
-/** Scrolling content area under the page header. */
+/** Scrolling content area under the page header. `relative` keeps visually
+    hidden inputs inside it, where they cannot lengthen the document. */
 export function PageBody({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={clsx("flex-1 overflow-y-auto px-[26px] pt-[22px] pb-12", className)}>{children}</div>;
+  return (
+    <div className={clsx("relative flex-1 overflow-y-auto px-4 pt-2 pb-12 md:px-[26px]", className)}>{children}</div>
+  );
 }

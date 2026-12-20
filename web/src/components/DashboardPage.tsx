@@ -10,12 +10,15 @@ import {
   formatAge,
   GRID_COLUMNS,
   mergeLayout,
+  STACK_WIDTH,
+  stackedWidgets,
   toggleWidget,
   visibleWidgets,
   WIDGETS,
+  type WidgetDefinition,
 } from "../lib/dashboardLayout";
 import { PageBody, PageHeader } from "./AppShell";
-import { Banner, Button, Checkbox, ErrorText, SectionLabel } from "./ui";
+import { Banner, Button, Checkbox, ErrorText, SectionLabel, tableCardClass } from "./ui";
 import { SetupChecklist } from "./dashboard/SetupChecklist";
 import { WIDGET_BODIES } from "./dashboard/widgets";
 
@@ -140,6 +143,20 @@ export function DashboardPage({ me }: { me: Me }) {
     </>
   );
 
+  const card = (widget: WidgetDefinition) => {
+    const Body = WIDGET_BODIES[widget.id];
+    return (
+      <div key={widget.id} className={clsx(tableCardClass, "flex flex-col")}>
+        <div
+          className={clsx("dashboard-drag-handle border-b border-border-soft px-4 py-2.5", editing && "cursor-move")}
+        >
+          <SectionLabel>{widget.title}</SectionLabel>
+        </div>
+        <div className="flex-1 overflow-auto p-4">{data && Body && <Body data={data} />}</div>
+      </div>
+    );
+  };
+
   return (
     <>
       <PageHeader title="Dashboard" meta={freshness} actions={editControls} />
@@ -174,7 +191,10 @@ export function DashboardPage({ me }: { me: Me }) {
         )}
 
         <div ref={containerRef}>
-          {mounted && data && (
+          {mounted && data && width < STACK_WIDTH && (
+            <div className="flex flex-col gap-4">{stackedWidgets(layout).map(card)}</div>
+          )}
+          {mounted && data && width >= STACK_WIDTH && (
             <GridLayout
               width={width}
               layout={gridLayout}
@@ -185,25 +205,7 @@ export function DashboardPage({ me }: { me: Me }) {
               dragConfig={{ enabled: editing, handle: ".dashboard-drag-handle" }}
               resizeConfig={{ enabled: editing }}
             >
-              {visible.map((widget) => {
-                const Body = WIDGET_BODIES[widget.id];
-                return (
-                  <div
-                    key={widget.id}
-                    className="flex flex-col overflow-hidden rounded-card border border-border-soft bg-surface"
-                  >
-                    <div
-                      className={clsx(
-                        "dashboard-drag-handle border-b border-border-soft px-4 py-2.5",
-                        editing && "cursor-move",
-                      )}
-                    >
-                      <SectionLabel>{widget.title}</SectionLabel>
-                    </div>
-                    <div className="flex-1 overflow-auto p-4">{Body && <Body data={data} />}</div>
-                  </div>
-                );
-              })}
+              {visible.map(card)}
             </GridLayout>
           )}
           {!data && !error && <p className="text-sm text-text-dim">Loading...</p>}

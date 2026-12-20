@@ -15,7 +15,7 @@ const TELEMETRY_LABELS: Record<TelemetryPolicy, string> = {
 /// SettingsPage.tsx, which imports this section and would make a cycle.
 function SettingRow({ label, help, children }: { label: string; help?: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-6">
+    <div className="flex items-start justify-between gap-6 max-md:flex-col max-md:gap-3">
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium text-accent">{label}</div>
         {help && <p className="mt-1 max-w-[420px] text-[12.5px] leading-relaxed text-text-dim">{help}</p>}

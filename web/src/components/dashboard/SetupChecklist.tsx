@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { api, can, type Me } from "../../lib/api";
 import { fetchSetupInputs } from "../../lib/setupInputs";
 import { setupDoneCount, setupSteps, type SetupStepState } from "../../lib/setupProgress";
-import { Meter } from "../ui";
+import { buttonClass, Meter } from "../ui";
 
 /** Setup-progress banner: the same seven steps the wizard walks through, read
  *  live from settings so a step already configured outside the wizard (or
@@ -49,15 +49,12 @@ export function SetupChecklist({ me }: { me: Me }) {
           <div className="w-[132px]">
             <Meter percent={(doneCount / steps.length) * 100} />
           </div>
-          <Link
-            to="/setup"
-            className="inline-flex h-8 items-center justify-center rounded-md border border-border-soft bg-surface-elevated px-3.5 text-[13px] font-medium text-text transition-colors hover:border-border hover:bg-surface"
-          >
+          <Link to="/setup" className={buttonClass()}>
             Resume setup
           </Link>
         </div>
       </div>
-      <div className="grid grid-cols-2">
+      <div className="grid md:grid-cols-2">
         {steps.map((step) => (
           <SetupRow key={step.key} step={step} />
         ))}
@@ -67,7 +64,8 @@ export function SetupChecklist({ me }: { me: Me }) {
 }
 
 function SetupRow({ step }: { step: SetupStepState }) {
-  const rowClass = "flex items-center gap-2.5 border-b border-border-soft px-[18px] py-2.5 transition-colors";
+  const rowClass =
+    "flex items-center gap-2.5 border-b border-border-soft px-[18px] py-2.5 transition-colors max-md:min-h-11";
   const content = (
     <>
       {step.done ? (

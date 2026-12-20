@@ -8,6 +8,8 @@ export const GRID_COLUMNS = 12;
 /// Below this the grid is too narrow to arrange sensibly, so editing is hidden
 /// rather than letting someone save a layout mangled by a phone viewport.
 export const EDIT_MIN_WIDTH = 768;
+/// Below this the grid's columns cannot hold a widget, so they stack instead.
+export const STACK_WIDTH = 600;
 
 export interface WidgetDefinition {
   id: string;
@@ -131,6 +133,12 @@ export function applyPositions(layout: DashboardLayout, positions: DashboardLayo
 /// The widgets to render, in layout order, skipping hidden ones.
 export function visibleWidgets(layout: DashboardLayout): WidgetDefinition[] {
   return WIDGETS.filter((w) => !layout.hidden.includes(w.id));
+}
+
+/// The visible widgets as the grid reads, row by row, for a single column.
+export function stackedWidgets(layout: DashboardLayout): WidgetDefinition[] {
+  const at = (w: WidgetDefinition) => layout.items.find((i) => i.id === w.id) ?? w.default;
+  return visibleWidgets(layout).sort((a, b) => at(a).y - at(b).y || at(a).x - at(b).x);
 }
 
 export function toggleWidget(layout: DashboardLayout, id: string): DashboardLayout {

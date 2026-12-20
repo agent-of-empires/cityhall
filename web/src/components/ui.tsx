@@ -1,40 +1,43 @@
 import clsx from "clsx";
 import { Check, ChevronDown, X } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import type {
   ButtonHTMLAttributes,
   InputHTMLAttributes,
   ReactNode,
+  RefObject,
   SelectHTMLAttributes,
   TextareaHTMLAttributes,
 } from "react";
 
+/* The controls, cards and dialogs below follow aoe's surfaces (web/src/lib/surfaces.ts
+   there). On a phone they grow to 44px tap targets and 16px inputs; iOS zooms the
+   page into any field with smaller text. */
+
+type ButtonVariant = "default" | "primary" | "danger" | "ghost" | "text";
+
+/** A button's look, for a link that acts as one. */
+export function buttonClass(variant: ButtonVariant = "default") {
+  return clsx(
+    "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-4 text-sm font-medium transition-colors max-md:h-11 max-md:text-[15px]",
+    "focus-visible:ring-2 focus-visible:ring-accent-hover focus-visible:outline-none",
+    "disabled:cursor-not-allowed disabled:opacity-40",
+    {
+      "border-border/70 bg-surface-raised text-text hover:bg-surface-hover": variant === "default",
+      "border-transparent bg-accent font-semibold text-on-accent hover:bg-accent-hover": variant === "primary",
+      "border-error/30 bg-error/10 text-error hover:bg-error/20": variant === "danger",
+      "border-transparent bg-transparent text-text-dim hover:bg-surface-hover hover:text-text": variant === "ghost",
+      "h-auto border-none bg-transparent px-1 text-link hover:text-accent-hover": variant === "text",
+    },
+  );
+}
+
 export function Button({
   className,
-  variant = "default",
+  variant,
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "default" | "primary" | "danger" | "ghost" | "text";
-}) {
-  return (
-    <button
-      className={clsx(
-        "inline-flex h-8 items-center justify-center gap-1.5 rounded-md border px-3.5 text-[13px] font-medium transition-colors",
-        "focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none",
-        "disabled:cursor-not-allowed disabled:opacity-50",
-        {
-          "border-border-soft bg-surface-elevated text-text hover:border-border hover:bg-surface":
-            variant === "default",
-          "border-transparent bg-accent text-white hover:bg-accent-hover": variant === "primary",
-          "border-error/30 bg-error/10 text-error hover:bg-error/20": variant === "danger",
-          "border-transparent bg-transparent text-text-dim hover:bg-surface-hover hover:text-text": variant === "ghost",
-          "h-auto border-none bg-transparent px-1 text-accent hover:text-accent-bright": variant === "text",
-        },
-        className,
-      )}
-      {...props}
-    />
-  );
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant }) {
+  return <button className={clsx(buttonClass(variant), className)} {...props} />;
 }
 
 /** Square, borderless button for a lone icon (close, chevron, inline action). */
@@ -42,7 +45,7 @@ export function IconButton({ className, ...props }: ButtonHTMLAttributes<HTMLBut
   return (
     <button
       className={clsx(
-        "inline-flex h-7 w-7 items-center justify-center rounded-md text-text-hint transition-colors",
+        "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-dim transition-colors max-md:h-11 max-md:w-11",
         "hover:bg-surface-hover hover:text-text",
         "focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none",
         "disabled:cursor-not-allowed disabled:opacity-50",
@@ -54,7 +57,7 @@ export function IconButton({ className, ...props }: ButtonHTMLAttributes<HTMLBut
 }
 
 const fieldClass =
-  "w-full rounded-md border border-border-soft bg-surface-elevated px-2.5 py-[7px] text-[13px] text-text placeholder:text-text-hint focus:border-accent focus:ring-2 focus:ring-accent-soft focus:outline-none disabled:cursor-not-allowed disabled:opacity-50";
+  "w-full rounded-lg border border-border-soft bg-surface-elevated px-3 py-2 text-sm text-text max-md:min-h-11 max-md:text-base placeholder:text-text-hint focus:border-accent focus:ring-2 focus:ring-accent-soft focus:outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return <input className={clsx(fieldClass, className)} {...props} />;
@@ -79,9 +82,9 @@ export function Select({ className, ...props }: SelectHTMLAttributes<HTMLSelectE
 export function Field({ label, help, children }: { label: string; help?: ReactNode; children: ReactNode }) {
   return (
     <label className="block space-y-1.5">
-      <SectionLabel>{label}</SectionLabel>
+      <span className="block text-sm text-text max-md:text-[15px]">{label}</span>
       {children}
-      {help && <p className="text-[11.5px] leading-relaxed text-text-hint">{help}</p>}
+      {help && <p className="text-[13px] leading-relaxed text-text-hint">{help}</p>}
     </label>
   );
 }
@@ -90,10 +93,10 @@ export function ErrorText({ children }: { children: ReactNode }) {
   return <p className="text-sm text-error">{children}</p>;
 }
 
-/** All-caps mono eyebrow: field labels, card titles, table headers. */
+/** All-caps caption: card titles, table headers, groups in the menu. */
 export function SectionLabel({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <span className={clsx("block font-mono text-[10.5px] tracking-[0.12em] text-text-hint uppercase", className)}>
+    <span className={clsx("block text-xs font-semibold tracking-[0.06em] text-text-hint uppercase", className)}>
       {children}
     </span>
   );
@@ -101,7 +104,7 @@ export function SectionLabel({ className, children }: { className?: string; chil
 
 export function Card({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <div className={clsx("rounded-card border border-border-soft bg-surface px-[22px] py-[18px]", className)}>
+    <div className={clsx("rounded-card border border-border-soft bg-surface px-4 py-4 shadow-md md:px-5", className)}>
       {children}
     </div>
   );
@@ -138,7 +141,7 @@ export function Tag({ className, accent, children }: { className?: string; accen
     <span
       className={clsx(
         "inline-block rounded-[3px] px-1.5 py-px font-mono text-[10px]",
-        accent ? "bg-accent-soft text-accent" : "bg-surface-elevated text-text-dim",
+        accent ? "bg-accent-soft text-accent-bright" : "bg-surface-elevated text-text-dim",
         className,
       )}
     >
@@ -209,7 +212,7 @@ export function Toggle({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={clsx(
-        "relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors",
+        "relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors max-md:before:absolute max-md:before:-inset-[11px]",
         "focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none",
         "disabled:cursor-not-allowed disabled:opacity-50",
         checked ? "bg-accent" : "bg-border",
@@ -247,9 +250,9 @@ export function Segmented<T extends string>({
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
           className={clsx(
-            "rounded-md px-3 py-[5px] text-[13px] transition-colors",
+            "rounded-md px-3 py-[5px] text-[13px] transition-colors max-md:min-h-11 max-md:text-[15px]",
             "focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none",
-            value === option.value ? "bg-accent text-white" : "text-text-dim hover:text-text",
+            value === option.value ? "bg-accent font-medium text-on-accent" : "text-text-dim hover:text-text",
           )}
         >
           {option.label}
@@ -273,7 +276,12 @@ export function Checkbox({
   className?: string;
 }) {
   return (
-    <label className={clsx("inline-flex cursor-pointer items-center gap-2 text-[13px] text-text", className)}>
+    <label
+      className={clsx(
+        "inline-flex cursor-pointer items-center gap-2 text-[13px] text-text max-md:min-h-11 max-md:text-[15px]",
+        className,
+      )}
+    >
       <input
         type="checkbox"
         className="peer sr-only"
@@ -283,7 +291,7 @@ export function Checkbox({
       />
       <span
         className={clsx(
-          "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border-[1.5px] text-accent transition-colors",
+          "inline-flex h-3.5 w-3.5 shrink-0 items-center max-md:h-5 max-md:w-5 justify-center rounded-[3px] border-[1.5px] text-accent transition-colors",
           "peer-focus-visible:ring-2 peer-focus-visible:ring-accent/40",
           checked ? "border-accent" : "border-border",
         )}
@@ -308,24 +316,14 @@ export function Meter({ percent, danger }: { percent: number; danger?: boolean }
   );
 }
 
-export function Modal({
-  title,
-  onClose,
-  footer,
-  className,
-  children,
-}: {
-  title: ReactNode;
-  onClose?: () => void;
-  footer?: ReactNode;
-  className?: string;
-  children: ReactNode;
-}) {
-  const panel = useRef<HTMLDivElement>(null);
-  /** Only a press that started on the backdrop may dismiss: a `click` fires on
-   *  the nearest ancestor of its press and release, so releasing a text
-   *  selection outside the panel would otherwise discard a filled-in form. */
-  const pressedBackdrop = useRef(false);
+/**
+ * Keyboard behaviour of everything that covers the page (dialogs, the phone
+ * menu). `aria-modal` promises the rest of the page is inert, so focus has to
+ * move in, stay in, and go back where it came from, and Escape dismisses when
+ * there is an `onClose`. Without this, Tab walks the page behind an overlay
+ * that already swallows the pointer.
+ */
+export function useModalFocus(panel: RefObject<HTMLElement | null>, onClose?: () => void) {
   /** Captured during render, which is the last moment the trigger still holds
    *  focus: React applies a child's `autoFocus` while committing, so reading
    *  this from an effect would return a field inside the dialog and restore
@@ -333,7 +331,6 @@ export function Modal({
   const trigger = useRef<HTMLElement | null>(null);
   if (trigger.current === null) trigger.current = document.activeElement as HTMLElement | null;
 
-  // Escape dismisses, so a dialog is never a trap for the keyboard either.
   useEffect(() => {
     if (!onClose) return;
     const onKey = (e: KeyboardEvent) => {
@@ -343,9 +340,6 @@ export function Modal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // `aria-modal` promises the rest of the page is inert, so focus has to move
-  // in, stay in, and go back where it came from. Without this, Tab walks the
-  // page behind an overlay that already swallows the pointer.
   useEffect(() => {
     const previous = trigger.current;
     // Only when nothing inside has claimed it already, so a field with
@@ -385,40 +379,69 @@ export function Modal({
         if (previous?.isConnected) previous.focus();
       });
     };
-  }, []);
+  }, [panel]);
+}
+
+/** The dim behind a dialog or the phone menu. */
+export const backdropClass = "animate-fade-in fixed inset-0 z-50 flex bg-black/60";
+
+export function Modal({
+  title,
+  onClose,
+  footer,
+  className,
+  children,
+}: {
+  title: ReactNode;
+  onClose?: () => void;
+  footer?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  /** Only a press that started on the backdrop may dismiss: a `click` fires on
+   *  the nearest ancestor of its press and release, so releasing a text
+   *  selection outside the panel would otherwise discard a filled-in form. */
+  const pressedBackdrop = useRef(false);
+  const titleId = useId();
+  useModalFocus(panel, onClose);
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[rgba(2,6,23,0.65)] p-6"
+      className={clsx(backdropClass, "items-end md:items-center md:justify-center md:p-6")}
       onMouseDown={(e) => (pressedBackdrop.current = e.target === e.currentTarget)}
       onClick={(e) => {
         if (onClose && pressedBackdrop.current && e.target === e.currentTarget) onClose();
       }}
     >
+      {/* Centered from md up, a bottom sheet on a phone. */}
       <div
         ref={panel}
         role="dialog"
         aria-modal="true"
-        aria-label={typeof title === "string" ? title : undefined}
+        aria-labelledby={titleId}
         tabIndex={-1}
         className={clsx(
-          "animate-slide-up flex max-h-[calc(100dvh-48px)] w-full max-w-[520px] flex-col overflow-hidden",
-          "rounded-xl border border-border-soft bg-surface shadow-[0_24px_64px_rgba(0,0,0,0.5)]",
-          "focus:outline-none",
+          "animate-slide-up flex w-full flex-col overflow-hidden border-border-soft bg-surface shadow-2xl focus:outline-none",
+          "max-md:max-h-[calc(100dvh-24px)] max-md:rounded-t-[28px] max-md:border-t max-md:pb-[env(safe-area-inset-bottom)]",
+          "md:max-h-[calc(100dvh-48px)] md:max-w-[520px] md:rounded-2xl md:border",
           className,
         )}
       >
-        <div className="flex items-center justify-between border-b border-border-soft px-[18px] py-3.5">
-          <span className="font-mono text-xs text-text-dim">{title}</span>
+        <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border md:hidden" aria-hidden />
+        <div className="flex min-h-12 shrink-0 items-center gap-2 px-4 pt-1 pb-1 md:px-5 md:pt-3">
+          <h2 id={titleId} className="min-w-0 flex-1 text-base font-semibold text-text-bright md:text-[15px]">
+            {title}
+          </h2>
           {onClose && (
             <IconButton onClick={onClose} aria-label="Close">
-              <X size={15} />
+              <X size={16} />
             </IconButton>
           )}
         </div>
-        <div className="flex-1 overflow-y-auto px-[22px] py-[18px]">{children}</div>
+        <div className="relative min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-5">{children}</div>
         {footer && (
-          <div className="flex items-center justify-end gap-2.5 border-t border-border-soft px-[18px] py-3.5">
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border-soft px-4 py-3 max-md:[&_button]:flex-1 md:px-5">
             {footer}
           </div>
         )}
@@ -429,10 +452,17 @@ export function Modal({
 
 /* Tables are plain markup plus these classes: one card shell, one header row,
    one body row. Cheaper than a component per cell, and pages keep their own
-   column layout. */
-export const tableCardClass = "overflow-hidden rounded-card border border-border-soft bg-surface";
+   column layout. On a phone each row becomes a block of wrapping cells with no
+   header, so a cell whose value needs its column's name carries `data-label`. */
+export const tableCardClass = "shrink-0 overflow-x-auto rounded-card border border-border-soft bg-surface shadow-md";
+export const tableClass =
+  "w-full text-sm max-md:block max-md:text-[15px] max-md:[&>tbody]:block max-md:[&>thead]:sr-only";
 export const tableHeadClass =
-  "border-b border-border-soft text-left font-mono text-[10.5px] uppercase tracking-[0.12em] text-text-hint";
-export const thClass = "px-4 py-2.5 font-normal";
-export const trClass = "border-b border-border-soft/60 transition-colors last:border-0 hover:bg-surface-hover";
-export const tdClass = "px-4 py-3";
+  "border-b border-border-soft text-left text-xs font-semibold tracking-[0.06em] text-text-hint uppercase";
+export const thClass = "px-3 first:pl-4 last:pr-4 py-2.5 font-semibold";
+export const trClass =
+  "border-b border-border-soft/60 transition-colors last:border-0 hover:bg-surface-hover max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-4 max-md:gap-y-2 max-md:px-4 max-md:py-3";
+export const tdClass =
+  "max-w-full md:px-3 md:py-3 md:first:pl-4 md:last:pr-4 max-md:wrap-anywhere max-md:data-label:before:mr-1.5 max-md:data-label:before:text-text-hint max-md:data-label:before:content-[attr(data-label)]";
+/** A row's small text actions, tap-sized on a phone. */
+export const rowActionClass = "max-md:min-h-11 max-md:min-w-11 max-md:text-[15px]";

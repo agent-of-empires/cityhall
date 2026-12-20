@@ -30,22 +30,24 @@ web/    React frontend (Vite + TypeScript + Tailwind)
 
 ## Frontend conventions
 
-The UI projects the Agent of Empires `empire` TUI theme onto the web, so a
-status color means the same thing in both places.
+The UI follows the Agent of Empires web app: its default `zinc` palette, its
+controls and its dialogs. Pages must work at 390px without sideways scrolling.
 
 - **Colors, fonts, and radii** are Tailwind v4 theme tokens declared in
-  `web/src/index.css`: surfaces (`canvas`, `surface`, `surface-elevated`),
+  `web/src/index.css`: surfaces (`canvas`, `surface`, `surface-raised`,
+  `surface-elevated`),
   `border` / `border-soft`, a five-step text scale (`text-bright`, `text`,
-  `text-dim`, `text-hint`, `text-faint`), the copper `accent` family, and the
+  `text-dim`, `text-hint`, `text-faint`), the amber `accent` family, and the
   status colors (`running`, `waiting`, `idle`, `error`). Use the tokens, never a
   raw hex value or a stock Tailwind palette color, so a palette change stays one
   edit.
 - **Primitives** live in `web/src/components/ui.tsx`. Prefer them over
   hand-rolled markup: a new card, input, toggle, or dialog should be `Card`,
   `Input`, `Toggle`, or `Modal`. Tables use the exported class constants
-  (`tableCardClass`, `tableHeadClass`, `thClass`, `trClass`, `tdClass`) with real
-  `<table>` markup.
-- **Page shape**: `AppShell` renders the sidebar and an `<Outlet/>`; a signed-in
+  (`tableCardClass`, `tableClass`, `tableHeadClass`, `thClass`, `trClass`,
+  `tdClass`) with real `<table>` markup. They stack on a phone; give a cell
+  `data-label` when its value needs the column name there.
+- **Page shape**: `AppShell` renders the sidebar (a menu button on a phone) and an `<Outlet/>`; a signed-in
   page renders `<PageHeader title meta actions />` followed by `<PageBody>`, and
   receives `{ me }`. Unauthenticated screens use `AuthCard` instead.
 - **Settings** is one route per tab. The tab list is `web/src/lib/settingsTabs.ts`,

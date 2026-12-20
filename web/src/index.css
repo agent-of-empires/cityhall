@@ -51,49 +51,57 @@
 @import "react-grid-layout/css/styles.css";
 @import "react-resizable/css/styles.css";
 
-/* The "empire" palette: navy canvas, copper accent. Named after the Agent of
-   Empires TUI theme it projects (themes/builtin/empire.toml), so a status color
-   means the same thing in the terminal and here. */
+/* aoe's web palette, its default "zinc" theme, so the person who moves from here
+   into a workspace stays in one app. Values come from web/src/index.css in
+   agent-of-empires; keep them in step with it. */
 @theme {
-  /* Surfaces, lowest to highest */
-  --color-canvas: #0f172a;
-  --color-surface: #162032; /* top bar, sidebar, cards */
-  --color-surface-elevated: #1e293b; /* inputs, nested panels, dialogs */
-  --color-surface-hover: rgba(51, 65, 85, 0.4);
-  --color-surface-active: rgba(217, 119, 6, 0.1);
+  /* Surfaces */
+  --color-canvas: #111111;
+  --color-surface: #2a2a2a; /* cards, dialogs */
+  --color-surface-raised: #313131; /* buttons, tags, a phone's sheets */
+  --color-surface-elevated: #1f1f1f; /* inputs, panels set into a card */
+  --color-surface-hover: rgba(64, 64, 64, 0.5);
+  --color-surface-active: #313131;
 
-  --color-border: #334155;
-  --color-border-soft: rgba(51, 65, 85, 0.5);
+  --color-border: #535353;
+  --color-border-soft: rgba(64, 64, 64, 0.7);
 
   /* Text, brightest to faintest */
-  --color-text-bright: #f8fafc;
-  --color-text: #e2e8f0;
-  --color-text-dim: #94a3b8;
-  --color-text-hint: #64748b;
-  --color-text-faint: #475569;
+  --color-text-bright: #fafafa;
+  --color-text: #e5e5e5;
+  --color-text-dim: #bfbfbf;
+  --color-text-hint: #989898;
+  --color-text-faint: #989898;
 
-  /* Copper anchor */
-  --color-accent: #d97706;
-  --color-accent-soft: rgba(217, 119, 6, 0.15);
-  --color-accent-bright: #fbbf24;
-  --color-accent-hover: #b45309;
+  /* Amber brand */
+  --color-accent: #d08609;
+  --color-accent-soft: rgba(208, 134, 9, 0.15);
+  --color-accent-bright: #f7b13c;
+  --color-accent-hover: #f59e0b;
+  --color-on-accent: #000000;
   --color-branch: #0d9488;
-  --color-link: #fbbf24;
+  --color-link: #f7b13c;
 
   /* Status, shared vocabulary with the TUI */
   --color-running: #22c55e;
   --color-waiting: #fbbf24;
-  --color-idle: #64748b;
-  --color-error: #ef4444;
+  --color-idle: #989898;
+  --color-error: #f26262;
 
-  --color-code-bg: #020617;
+  --color-code-bg: #111111;
+
+  /* Elevation: a hairline edge and a faint top highlight */
+  --shadow-md: 0 0 0 1px rgb(255 255 255 / 0.03), 0 1px 2px rgb(0 0 0 / 0.3), 0 10px 28px -14px rgb(0 0 0 / 0.55);
+  --shadow-2xl:
+    inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(0 0 0 / 0.3), 0 8px 16px -4px rgb(0 0 0 / 0.45),
+    0 32px 64px -16px rgb(0 0 0 / 0.7);
 
   /* Typography */
   --font-sans: "Geist Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", monospace;
 
   /* Layout */
-  --radius-card: 10px;
+  --radius-card: 12px;
   --width-dialog: 392px;
 
   --animate-fade-in: fade-in 150ms ease-out;
@@ -128,6 +136,15 @@
     50% {
       opacity: 0.45;
     }
+  }
+}
+
+/* A phone's cards are rounder and a step lighter, as aoe's are. */
+@media (width < 48rem) {
+  :root {
+    --radius-card: 16px;
+    --color-surface: var(--color-surface-raised);
+    --color-surface-active: #404040;
   }
 }
 
