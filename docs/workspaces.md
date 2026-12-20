@@ -132,8 +132,9 @@ missing image is pulled from the registry the image template points at, and
 when that fails it is built locally from the reference Dockerfile; on the
 process backend a missing binary is downloaded from the version's release
 tarball. The first start of a new version therefore takes a few minutes; the
-admin Workspaces page shows the progress, and requests get a retry-shortly
-error until the artifact is ready. The kubernetes backend cannot be
+admin Workspaces page shows the progress. Somebody who opens a workspace before
+it is ready sees a page that says so, names the step, and opens the workspace by
+itself; other requests get a retry-shortly error. The kubernetes backend cannot be
 auto-built: point the image template at a registry the cluster can pull.
 
 The default template is the public `ghcr.io/agent-of-empires/cityhall-aoe`

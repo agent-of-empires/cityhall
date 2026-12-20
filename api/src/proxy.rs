@@ -16,7 +16,9 @@
 //! the per-workspace bearer CityHall attaches, so CityHall is the sole auth
 //! boundary.
 
+use std::future::Future;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequestParts, State};
@@ -33,6 +35,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::auth::AuthUser;
 use crate::error::AppError;
+use crate::start_page;
 use crate::state::AppState;
 use crate::workspaces;
 
@@ -66,14 +69,39 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn handler(State(state): State<AppState>, req: Request<Body>) -> Response<Body> {
-    match proxy(state, req).await {
+    let (parts, body) = req.into_parts();
+    let opens_page = start_page::is_wanted(&parts) && !is_websocket_upgrade(&parts.headers);
+    match proxy(state, parts, body, opens_page).await {
         Ok(resp) => resp,
+        Err(e) if opens_page => start_page::for_error(e),
         Err(e) => e.into_response(),
     }
 }
 
-async fn proxy(state: AppState, req: Request<Body>) -> Result<Response<Body>, AppError> {
-    let (mut parts, body) = req.into_parts();
+/// How long a browser waits for a start before it shows the starting page: long
+/// enough that a workspace that is only being found again opens directly.
+const START_PAGE_AFTER: Duration = Duration::from_secs(1);
+
+/// `work`'s result if it is there within `limit`. Otherwise `None`, and the work
+/// goes on: a start that is dropped halfway would begin again with every reload.
+async fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl Future<Output = Result<T, AppError>> + Send + 'static,
+) -> Result<Option<T>, AppError> {
+    match tokio::time::timeout(limit, tokio::spawn(work)).await {
+        Ok(done) => done
+            .map_err(|_| AppError::Internal("the workspace start was aborted"))?
+            .map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
+async fn proxy(
+    state: AppState,
+    mut parts: request::Parts,
+    body: Body,
+    opens_page: bool,
+) -> Result<Response<Body>, AppError> {
     let caller = AuthUser::from_request_parts(&mut parts, &state).await?;
 
     if let Some(resp) = admin_access_interception(&parts, &caller)? {
@@ -105,7 +133,16 @@ async fn proxy(state: AppState, req: Request<Body>) -> Result<Response<Body>, Ap
     };
 
     // Request-driven start: any hit on the proxy resumes a stopped workspace.
-    let endpoint = workspaces::ensure_started(&state, user_id).await?;
+    let endpoint = if opens_page {
+        let starting = state.clone();
+        let start = async move { workspaces::ensure_started(&starting, user_id).await };
+        match within(START_PAGE_AFTER, start).await? {
+            Some(endpoint) => endpoint,
+            None => return Ok(start_page::starting("")),
+        }
+    } else {
+        workspaces::ensure_started(&state, user_id).await?
+    };
     let (addr, token) = (endpoint.addr.as_str(), endpoint.token.expose());
     let generation = endpoint.generation;
     state.activity.touch(user_id);
@@ -601,6 +638,25 @@ async fn websocket_tunnel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The person sees a page while the one start keeps going.
+    #[tokio::test]
+    async fn a_slow_start_goes_on_behind_the_page() {
+        let limit = Duration::from_millis(20);
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let slow = async move {
+            tokio::time::sleep(limit * 5).await;
+            done.send(()).unwrap();
+            Ok(())
+        };
+        assert!(within(limit, slow).await.unwrap().is_none());
+        finished.await.unwrap();
+
+        let long = Duration::from_secs(60);
+        assert_eq!(within(long, async { Ok(7) }).await.unwrap(), Some(7));
+        let failed = async { Err::<(), _>(AppError::WorkspaceUnavailable("down".into())) };
+        assert!(within(long, failed).await.is_err());
+    }
 
     fn parts_with(headers: &[(&str, &str)]) -> request::Parts {
         let mut b = Request::builder().uri("/api/x");

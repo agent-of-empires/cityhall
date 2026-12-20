@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Your workspace · CityHall</title>
+    <noscript><meta http-equiv="refresh" content="5" /></noscript>
+    <style>
+      /* CityHall's colors, from web/src/index.css. */
+      body {
+        margin: 0;
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        background: #111111;
+        color: #bfbfbf;
+        font: 15px/1.6 "Geist Sans", ui-sans-serif, system-ui, sans-serif;
+      }
+      main {
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 460px;
+        padding: 24px;
+        text-align: center;
+      }
+      svg {
+        width: 56px;
+        height: 56px;
+      }
+      section {
+        display: none;
+      }
+      body[data-state="waiting"] #waiting,
+      body[data-state="problem"] #problem,
+      body[data-state="signed-out"] #signed-out {
+        display: block;
+      }
+      h1 {
+        margin: 14px 0 6px;
+        color: #fafafa;
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0;
+      }
+      .bar {
+        height: 3px;
+        margin: 22px auto 0;
+        max-width: 220px;
+        overflow: hidden;
+        border-radius: 99px;
+        background: #313131;
+      }
+      .bar::before {
+        content: "";
+        display: block;
+        width: 40%;
+        height: 100%;
+        border-radius: 99px;
+        background: #d08609;
+        animation: slide 1.4s ease-in-out infinite alternate;
+      }
+      @keyframes slide {
+        to {
+          transform: translateX(150%);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bar::before {
+          animation: none;
+          width: 100%;
+        }
+      }
+      #detail {
+        margin-top: 18px;
+        color: #989898;
+        font: 12.5px/1.6 "Geist Mono", ui-monospace, monospace;
+        overflow-wrap: anywhere;
+      }
+      button {
+        min-height: 44px;
+        margin-top: 18px;
+        padding: 0 20px;
+        border: 0;
+        border-radius: 8px;
+        background: #d08609;
+        color: #000000;
+        font: inherit;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #f59e0b;
+      }
+      a {
+        display: inline-block;
+        margin-top: 18px;
+        color: #f7b13c;
+      }
+    </style>
+  </head>
+  <body data-state="{{state}}">
+    <main>
+      <svg viewBox="0 0 128 128" aria-hidden="true">
+        <rect x="62.5" y="8" width="3" height="12" rx="1.5" fill="#78350f" />
+        <path d="M65.5 9 L79 12 L65.5 15 Z" fill="#f59e0b" />
+        <rect x="44" y="30" width="40" height="24" rx="4.5" fill="#f59e0b" />
+        <rect x="32" y="58" width="64" height="24" rx="4.5" fill="#d97706" />
+        <rect x="20" y="86" width="88" height="24" rx="4.5" fill="#92400e" />
+        <rect x="14" y="112" width="100" height="6" rx="2" fill="#78350f" />
+      </svg>
+      <div aria-live="polite">
+        <section id="waiting">
+          <h1>Your workspace is starting</h1>
+          <p>It opens here by itself. The first start takes longer.</p>
+          <div class="bar"></div>
+        </section>
+        <section id="problem">
+          <h1>Your workspace did not open</h1>
+          <p>Try again. If it stays like this, tell your admin what it says below.</p>
+          <button type="button" onclick="location.reload()">Try again</button>
+        </section>
+        <section id="signed-out">
+          <h1>You are signed out</h1>
+          <p>Sign in to CityHall, then open your workspace again.</p>
+        </section>
+        <p id="detail">{{detail}}</p>
+      </div>
+      {{link}}
+    </main>
+    <script>
+      // Asking for the page as data waits for the start and reports its step.
+      // Any answer that is not CityHall's own "not yet" comes from the workspace.
+      const show = (state, detail) => {
+        document.body.dataset.state = state;
+        document.getElementById("detail").textContent = detail;
+      };
+      async function ask() {
+        let wait = 2000;
+        try {
+          const res = await fetch(location.href, { headers: { Accept: "application/json" }, cache: "no-store" });
+          if (res.status !== 503) return location.reload();
+          const { error, provisioning } = await res.json();
+          if (!provisioning) return show("problem", error);
+          show("waiting", error);
+        } catch {
+          // CityHall itself is away for a moment, for example during an update.
+          wait = 5000;
+        }
+        setTimeout(ask, wait);
+      }
+      if (document.body.dataset.state === "waiting") ask();
+    </script>
+  </body>
+</html>
