@@ -62,11 +62,14 @@ export function WorkspaceConfigSection() {
   }, []);
 
   const load = useCallback(async () => {
+    // Only fills the default agent choice, so a failure must not keep the
+    // config from loading; the choice still lists the stored value.
+    const settings = api.getWorkspaceSettings().catch(() => null);
     try {
-      const [config, settings] = await Promise.all([api.getWorkspaceConfig(), api.getWorkspaceSettings()]);
-      apply(config);
-      setAgents({ ticked: settings.agents ?? [], catalog: settings.available_agents ?? [] });
+      apply(await api.getWorkspaceConfig());
       setLoadError(null);
+      const s = await settings;
+      if (s) setAgents({ ticked: s.agents ?? [], catalog: s.available_agents ?? [] });
     } catch (e) {
       setLoadError(e instanceof ApiError ? e.message : "could not load the workspace config");
     }

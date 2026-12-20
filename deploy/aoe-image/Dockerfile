@@ -301,8 +301,10 @@ cp -rn /etc/skel/. "$HOME/"
 # Agree, once, to aoe writing its hooks into the agents' own settings. aoe asks
 # before the first launch of most agents, but in Composer mode it also refuses
 # the answer, so a user there could never start one. Runs before aoe serves, and
-# never stops the start: an aoe without the command just logs an error.
-aoe hooks approve </dev/null >/dev/null \
+# never stops the start: an aoe without the command just logs an error. The
+# daemon token is withheld: CityHall's start command hands it to aoe through a
+# file only, and it has not run yet.
+env -u CITYHALL_DAEMON_TOKEN aoe hooks approve </dev/null >/dev/null \
     || echo "entrypoint: could not approve aoe's agent hooks" >&2
 
 # Install the coding agents CityHall was told this workspace should arrive with,
