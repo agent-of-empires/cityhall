@@ -468,7 +468,18 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
           <img src="/logo.svg" alt="" className="h-[22px] w-[22px]" />
           <span className="text-sm font-semibold text-text-bright max-md:text-base">CityHall setup</span>
         </div>
-        <div className="flex gap-px px-3 max-md:justify-between max-md:px-2 md:flex-col">
+        {/* On a phone the rail has no room for the names. */}
+        <div className="px-4 md:hidden">
+          <Select aria-label="Setup step" value={stepIndex} onChange={(e) => goToStep(Number(e.target.value))}>
+            {steps.map((step, i) => (
+              <option key={step.key} value={i}>
+                {i + 1}. {step.label}
+                {step.done && " ✓"}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="flex flex-col gap-px px-3 max-md:hidden">
           {steps.map((step, i) => {
             const current = i === stepIndex;
             return (
@@ -477,7 +488,7 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
                 type="button"
                 onClick={() => goToStep(i)}
                 className={clsx(
-                  "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-surface-hover max-md:size-11 max-md:justify-center",
+                  "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-surface-hover",
                   current && "bg-surface-active",
                 )}
               >
@@ -493,9 +504,7 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
                 >
                   {step.done ? <Check size={11} strokeWidth={2.5} /> : i + 1}
                 </span>
-                <span
-                  className={clsx("text-sm max-md:sr-only", current ? "font-medium text-text-bright" : "text-text-dim")}
-                >
+                <span className={clsx("text-sm", current ? "font-medium text-text-bright" : "text-text-dim")}>
                   {step.label}
                 </span>
               </button>

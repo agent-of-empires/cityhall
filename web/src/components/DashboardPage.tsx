@@ -80,9 +80,14 @@ export function DashboardPage({ me }: { me: Me }) {
   }, [editing, load]);
 
   const canEdit = width >= EDIT_MIN_WIDTH;
-  // Leaving a narrow viewport mid-edit would otherwise strand the Done button.
+  // Narrowing the window mid-edit would otherwise strand the Done button. What
+  // was dragged moves into `layout`, so a later Done saves what is on screen.
   useEffect(() => {
-    if (!canEdit) setEditing(false);
+    if (canEdit) return;
+    setEditing(false);
+    const positions = dragged.current;
+    dragged.current = null;
+    if (positions) setLayout((current) => applyPositions(current, positions));
   }, [canEdit]);
 
   async function save(next: DashboardLayout) {

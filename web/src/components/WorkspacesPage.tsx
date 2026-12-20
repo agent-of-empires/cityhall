@@ -420,7 +420,7 @@ function AdminWorkspaces({ me }: { me: Me }) {
                         </div>
                       </td>
                       <td
-                        data-label="Mode"
+                        data-label="Mode (next start)"
                         className={clsx(tdClass, "text-text-dim")}
                         title={item.mode_note ?? undefined}
                       >

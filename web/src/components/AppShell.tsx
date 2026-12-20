@@ -134,6 +134,8 @@ export function AppShell({ me, onLogout }: { me: Me; onLogout: () => Promise<voi
   // Open for the page it was opened on, so going anywhere closes it.
   const [menuOpenAt, setMenuOpenAt] = useState<string | null>(null);
   const menuOpen = menuOpenAt === key;
+  // Forgotten on the way, or Back to that page would open it again.
+  if (menuOpenAt !== null && !menuOpen) setMenuOpenAt(null);
   const closeMenu = useCallback(() => setMenuOpenAt(null), []);
   const [workspaceOrigin, setWorkspaceOrigin] = useState<string | null>(null);
 
