@@ -24,6 +24,7 @@ import {
   tdClass,
   thClass,
   trClass,
+  ValueCell,
 } from "./ui";
 import { VersionField } from "./VersionField";
 import { modeText, WORKSPACE_MODE_LABEL, WORKSPACE_STATUS_META as STATUS_META } from "../lib/workspaceStatus";
@@ -348,6 +349,7 @@ function AdminWorkspaces({ me }: { me: Me }) {
                 const meta = STATUS_META[item.status];
                 const act = canActivity ? activityText(activity.users.get(item.user_id), activity) : null;
                 const stale = act?.stale ? "Stale: the last activity sample is over a minute old" : undefined;
+                const activityClass = clsx("font-mono", act?.stale && "opacity-50");
                 return (
                   <Fragment key={item.user_id}>
                     <tr className={trClass}>
@@ -435,50 +437,28 @@ function AdminWorkspaces({ me }: { me: Me }) {
                           </span>
                         )}
                       </td>
-                      <td data-label="Last active" className={clsx(tdClass, "font-mono text-text-dim")}>
-                        {item.last_active_at ? new Date(item.last_active_at).toLocaleString() : "-"}
-                      </td>
+                      <ValueCell
+                        label="Last active"
+                        value={item.last_active_at ? new Date(item.last_active_at).toLocaleString() : "-"}
+                        className="font-mono"
+                      />
                       {act && (
                         <>
-                          <td
-                            data-label="Running"
-                            className={clsx(tdClass, "font-mono text-text-dim", act.stale && "opacity-50")}
+                          <ValueCell label="Running" value={act.running} title={stale} className={activityClass} />
+                          <ValueCell label="Waiting" value={act.waiting} title={stale} className={activityClass} />
+                          <ValueCell label="Approvals" value={act.approvals} title={stale} className={activityClass} />
+                          <ValueCell
+                            label="Last session access"
+                            value={act.lastAccess}
                             title={stale}
-                          >
-                            {act.running}
-                          </td>
-                          <td
-                            data-label="Waiting"
-                            className={clsx(tdClass, "font-mono text-text-dim", act.stale && "opacity-50")}
-                            title={stale}
-                          >
-                            {act.waiting}
-                          </td>
-                          <td
-                            data-label="Approvals"
-                            className={clsx(tdClass, "font-mono text-text-dim", act.stale && "opacity-50")}
-                            title={stale}
-                          >
-                            {act.approvals}
-                          </td>
-                          <td
-                            data-label="Last session access"
-                            className={clsx(tdClass, "font-mono text-text-dim", act.stale && "opacity-50")}
-                            title={stale}
-                          >
-                            {act.lastAccess}
-                          </td>
-                          <td
-                            data-label="Last error"
-                            className={clsx(
-                              tdClass,
-                              "truncate text-text-dim md:max-w-[240px]",
-                              act.stale && "opacity-50",
-                            )}
+                            className={activityClass}
+                          />
+                          <ValueCell
+                            label="Last error"
+                            value={act.lastError}
                             title={act.lastError}
-                          >
-                            {act.lastError}
-                          </td>
+                            className={clsx("truncate md:max-w-[240px]", act.stale && "opacity-50")}
+                          />
                         </>
                       )}
                       {canWrite && (

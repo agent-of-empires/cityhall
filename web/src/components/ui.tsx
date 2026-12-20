@@ -464,5 +464,29 @@ export const trClass =
   "border-b border-border-soft/60 transition-colors last:border-0 hover:bg-surface-hover max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-4 max-md:gap-y-2 max-md:px-4 max-md:py-3";
 export const tdClass =
   "max-w-full md:px-3 md:py-3 md:first:pl-4 md:last:pr-4 max-md:wrap-anywhere max-md:data-label:before:mr-1.5 max-md:data-label:before:text-text-hint max-md:data-label:before:content-[attr(data-label)]";
+/** One plain value of a row, "-" when there is none. On a phone, where no column
+ *  needs filling, an empty one is left out. */
+export function ValueCell({
+  label,
+  value,
+  title,
+  className,
+}: {
+  label: string;
+  value: string;
+  title?: string;
+  className?: string;
+}) {
+  return (
+    <td
+      data-label={label}
+      title={title}
+      className={clsx(tdClass, "text-text-dim", value === "-" && "max-md:hidden", className)}
+    >
+      {value}
+    </td>
+  );
+}
+
 /** A row's small text actions, tap-sized on a phone. */
 export const rowActionClass = "max-md:min-h-11 max-md:min-w-11 max-md:text-[15px]";
