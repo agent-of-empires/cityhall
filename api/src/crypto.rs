@@ -81,6 +81,15 @@ pub enum Aad {
     DaemonToken {
         user_id: i32,
     },
+    /// `environment_agent_keys`: an agent key an environment shares.
+    EnvironmentAgentKey {
+        environment_id: i32,
+        env_var: String,
+    },
+    /// `environment_git_logins`: the git login an environment shares.
+    EnvironmentGitLogin {
+        environment_id: i32,
+    },
     /// Not a stored secret: the admin access token in `crate::proxy`.
     WorkspaceAccessToken {
         purpose: &'static str,
@@ -103,6 +112,13 @@ impl Aad {
                 format!("agent-credential:{user_id}:{env_var}").into_bytes()
             }
             Self::DaemonToken { user_id } => format!("daemon-token:{user_id}").into_bytes(),
+            Self::EnvironmentAgentKey {
+                environment_id,
+                env_var,
+            } => format!("environment-agent-key:{environment_id}:{env_var}").into_bytes(),
+            Self::EnvironmentGitLogin { environment_id } => {
+                format!("environment-git-login:{environment_id}").into_bytes()
+            }
             Self::WorkspaceAccessToken { purpose } => {
                 format!("ws-access-token:{purpose}").into_bytes()
             }
@@ -523,6 +539,16 @@ mod tests {
             },
             Aad::DaemonToken { user_id: 1 },
             Aad::DaemonToken { user_id: 2 },
+            Aad::EnvironmentAgentKey {
+                environment_id: 1,
+                env_var: "OPENAI_API_KEY".to_string(),
+            },
+            Aad::EnvironmentAgentKey {
+                environment_id: 2,
+                env_var: "OPENAI_API_KEY".to_string(),
+            },
+            Aad::EnvironmentGitLogin { environment_id: 1 },
+            Aad::EnvironmentGitLogin { environment_id: 2 },
             Aad::WorkspaceAccessToken {
                 purpose: "ws-exchange",
             },

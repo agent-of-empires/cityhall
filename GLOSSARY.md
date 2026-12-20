@@ -12,6 +12,10 @@ _Avoid_: Container, pod, instance
 A named set of projects, agents, and aoe settings that a user's workspace is provisioned with. Every install has one called Default, used by everyone without their own.
 _Avoid_: Profile, template, config bundle (that is the document an environment stores)
 
+**Shared access**:
+The agent keys and the git login an environment gives to everybody in it. Everybody in it can read them.
+_Avoid_: Team key, deployment credential (that is the operator's `WORKSPACE_ENV_FILE`)
+
 **Full mode**:
 A workspace that serves aoe's complete dashboard, including the terminal, diff panes, worktrees, and yolo. Granted by the user's role.
 _Avoid_: Dev tier, unlocked, technical mode

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api, ApiError, can, type Me, type User } from "../lib/api";
 import { PageBody, PageHeader } from "./AppShell";
 import {
+  Banner,
   Button,
   ErrorText,
   Input,
@@ -24,6 +26,8 @@ export function UsersPage({ me }: { me: Me }) {
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ user: User | null } | null>(null);
   const [filter, setFilter] = useState("");
+  // Set after deleting somebody who could read an environment's shared access.
+  const [exposed, setExposed] = useState<{ person: string; environment: { id: number; name: string } } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -49,7 +53,8 @@ export function UsersPage({ me }: { me: Me }) {
   async function remove(user: User) {
     if (!confirm(`Delete user "${user.username}"?`)) return;
     try {
-      await api.deleteUser(user.id);
+      const { change_shared_access: exposed } = await api.deleteUser(user.id);
+      setExposed(exposed && { person: user.username, environment: exposed });
       await load();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "could not delete user");
@@ -83,6 +88,20 @@ export function UsersPage({ me }: { me: Me }) {
       />
       <PageBody className="space-y-3.5">
         {error && <ErrorText>{error}</ErrorText>}
+        {exposed && (
+          <Banner tone="warning">
+            {exposed.person} could read the shared access of the environment "{exposed.environment.name}". Change it at
+            the provider and the git host, then{" "}
+            {can(me, "settings.write") ? (
+              <Link to={`/environments/${exposed.environment.id}`} className="font-medium underline">
+                enter the new one
+              </Link>
+            ) : (
+              "have an admin enter the new one"
+            )}
+            .
+          </Banner>
+        )}
 
         <Input
           value={filter}

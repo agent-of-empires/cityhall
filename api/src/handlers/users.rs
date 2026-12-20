@@ -10,7 +10,7 @@ use crate::auth::{
 use crate::entities::user;
 use crate::error::AppError;
 use crate::rbac;
-use crate::{mailer, service};
+use crate::{mailer, service, shared_access};
 
 #[derive(Deserialize)]
 pub struct CreateUserRequest {
@@ -209,9 +209,16 @@ pub async fn delete(
     if caller.user.id == id {
         return Err(AppError::BadRequest("cannot delete your own account"));
     }
-    let res = user::Entity::delete_by_id(id).exec(&db).await?;
-    if res.rows_affected == 0 {
-        return Err(AppError::NotFound("user not found"));
-    }
-    Ok(Json(serde_json::json!({ "deleted": true })))
+    let leaving = user::Entity::find_by_id(id)
+        .one(&db)
+        .await?
+        .ok_or(AppError::NotFound("user not found"))?;
+    // First, because afterwards nothing says which environment they were in.
+    let exposed = shared_access::person_leaves(&db, &leaving).await?;
+    user::Entity::delete_by_id(id).exec(&db).await?;
+    Ok(Json(serde_json::json!({
+        "deleted": true,
+        // The environment whose shared access they could read, if any.
+        "change_shared_access": exposed.map(|env| serde_json::json!({ "id": env.id, "name": env.name })),
+    })))
 }

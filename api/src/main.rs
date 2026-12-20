@@ -21,6 +21,7 @@ mod secrets;
 mod seed;
 mod server;
 mod service;
+mod shared_access;
 mod state;
 mod workspace_env;
 mod workspaces;

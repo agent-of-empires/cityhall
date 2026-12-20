@@ -19,7 +19,9 @@ use crate::agent_credentials::{self, CATALOG};
 use crate::auth::AuthUser;
 use crate::crypto;
 use crate::entities::{agent_credential, user};
+use crate::environments;
 use crate::error::AppError;
+use crate::shared_access;
 use crate::state::AppState;
 
 #[derive(Serialize)]
@@ -43,6 +45,9 @@ pub struct AgentCredentialItem {
     /// `value_set` is true means a `CITYHALL_SECRET_KEY` rotation left this
     /// credential behind.
     pub usable: bool,
+    /// Whether this user's environment shares a value for this variable, which is
+    /// used while they have none of their own for the same provider.
+    pub shared: bool,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +184,9 @@ async fn build_response(
         .all(db)
         .await?;
 
+    let environment = environments::for_user_id(db, user_id).await?;
+    let shared = shared_access::agent_keys(db, environment.id).await?;
+
     let credentials = CATALOG
         .iter()
         .map(|kind| {
@@ -187,6 +195,7 @@ async fn build_response(
                 env_var: kind.env_var,
                 label: kind.label,
                 value_set: row.is_some(),
+                shared: shared.iter().any(|(name, _)| name == kind.env_var),
                 usable: row.is_some_and(|r| {
                     agent_credentials::usable(
                         &r.value_encrypted,

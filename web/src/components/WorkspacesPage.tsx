@@ -650,10 +650,12 @@ function MemberWorkspace({ me }: { me: Me }) {
   useEffect(() => {
     Promise.allSettled([api.getGitCredential(), api.getGitSshKey(), api.getAgentCredentials()]).then(
       ([gitRes, sshRes, agentRes]) => {
-        const gitOk = gitRes.status === "fulfilled" && gitRes.value.token_set;
+        const gitOk = gitRes.status === "fulfilled" && (gitRes.value.token_set || gitRes.value.shared_host !== null);
         const sshOk = sshRes.status === "fulfilled" && sshRes.value.key_set;
         setGitDone(gitOk || sshOk);
-        setAgentDone(agentRes.status === "fulfilled" && agentRes.value.credentials.some((c) => c.value_set));
+        setAgentDone(
+          agentRes.status === "fulfilled" && agentRes.value.credentials.some((c) => c.value_set || c.shared),
+        );
       },
     );
   }, []);

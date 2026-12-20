@@ -1,4 +1,4 @@
-import type { AvailableAgent, Environment } from "./api";
+import type { AvailableAgent, Environment, SharedAccess } from "./api";
 import { DEFAULT_AGENT, readSetting, writeSetting, type Doc } from "./bundleForm";
 
 /// The agent aoe starts a new session with when the document names none.
@@ -48,4 +48,40 @@ export function shortRemote(remote: string): string {
 /// The name aoe gives a checkout of `remote`, offered so it need not be typed.
 export function nameFromRemote(remote: string): string {
   return /([^/:]+?)(\.git)?\/*$/.exec(remote.trim())?.[1] ?? "";
+}
+
+/// Who can read the shared access, in the words of the plan's warning.
+export function readersWarning(people: number, shared: { keys: number; login: boolean }): string {
+  const who =
+    people === 0
+      ? "Everyone who gets this environment"
+      : people === 1
+        ? "The one person here"
+        : `All ${people} people here`;
+  const parts = [shared.keys === 1 && "this key", shared.keys > 1 && "these keys", shared.login && "this login"];
+  return `${who} can read ${parts.filter(Boolean).join(" and ")}.`;
+}
+
+/// How to limit the damage of a shared secret. CityHall can only advise it.
+export function sharingAdvice(shared: { keys: number; login: boolean }): string {
+  const advice = [];
+  if (shared.keys > 0) advice.push("Set a spending limit at the provider.");
+  if (shared.login) advice.push("Give the git login access to these projects only.");
+  const them = ["it", "both"][shared.keys + Number(shared.login) - 1] ?? "all of them";
+  advice.push(`When someone leaves, change ${them}.`);
+  return advice.join(" ");
+}
+
+/// The key each agent signs in with, for the choice offered first.
+const AGENT_KEYS: Record<string, string> = {
+  claude: "ANTHROPIC_API_KEY",
+  codex: "OPENAI_API_KEY",
+  gemini: "GEMINI_API_KEY",
+  opencode: "OPENROUTER_API_KEY",
+};
+
+/// The variable to offer first for a new key: that of a ticked agent without one.
+export function suggestedKey(access: SharedAccess, agents: string[]): string {
+  const free = access.agent_keys.filter((k) => !k.stored).map((k) => k.env_var);
+  return agents.map((a) => AGENT_KEYS[a]).find((name) => free.includes(name)) ?? free[0] ?? "";
 }

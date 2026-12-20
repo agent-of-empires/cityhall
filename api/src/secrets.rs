@@ -19,20 +19,23 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOr
 
 use crate::crypto::{self, Aad, Provenance};
 use crate::entities::{
-    agent_credential, git_credential, git_ssh_key, oidc_settings, smtp_settings, workspace,
+    agent_credential, environment_agent_key, environment_git_login, git_credential, git_ssh_key,
+    oidc_settings, smtp_settings, workspace,
 };
 use crate::error::AppError;
-use crate::{agent_credentials, mailer, oidc};
+use crate::{agent_credentials, mailer, oidc, shared_access};
 
 /// Every store, so one holding no secrets still reports a zero row rather than
 /// vanishing from the output and reading as forgotten.
-const STORES: [&str; 6] = [
+const STORES: [&str; 8] = [
     "SMTP password",
     "OIDC client secret",
     "git credentials",
     "git SSH keys",
     "agent credentials",
     "workspace daemon tokens",
+    "shared agent keys",
+    "shared git logins",
 ];
 
 /// One encrypted value in the database, identified well enough to classify it,
@@ -45,10 +48,26 @@ const STORES: [&str; 6] = [
 enum Slot {
     SmtpPassword,
     OidcClientSecret,
-    GitCredential { user_id: i32 },
-    GitSshKey { user_id: i32 },
-    AgentCredential { user_id: i32, env_var: String },
-    DaemonToken { user_id: i32 },
+    GitCredential {
+        user_id: i32,
+    },
+    GitSshKey {
+        user_id: i32,
+    },
+    AgentCredential {
+        user_id: i32,
+        env_var: String,
+    },
+    DaemonToken {
+        user_id: i32,
+    },
+    SharedAgentKey {
+        environment_id: i32,
+        env_var: String,
+    },
+    SharedGitLogin {
+        environment_id: i32,
+    },
 }
 
 impl Slot {
@@ -60,6 +79,8 @@ impl Slot {
             Self::GitSshKey { .. } => STORES[3],
             Self::AgentCredential { .. } => STORES[4],
             Self::DaemonToken { .. } => STORES[5],
+            Self::SharedAgentKey { .. } => STORES[6],
+            Self::SharedGitLogin { .. } => STORES[7],
         }
     }
 
@@ -72,6 +93,13 @@ impl Slot {
             Self::GitSshKey { user_id } => format!("git SSH key (user {user_id})"),
             Self::AgentCredential { user_id, env_var } => format!("{env_var} (user {user_id})"),
             Self::DaemonToken { user_id } => format!("workspace daemon token (user {user_id})"),
+            Self::SharedAgentKey {
+                environment_id,
+                env_var,
+            } => format!("{env_var} (environment {environment_id})"),
+            Self::SharedGitLogin { environment_id } => {
+                format!("git login (environment {environment_id})")
+            }
         }
     }
 
@@ -85,6 +113,13 @@ impl Slot {
             // something the workspace path will not recognise.
             Self::AgentCredential { user_id, env_var } => agent_credentials::aad(*user_id, env_var),
             Self::DaemonToken { user_id } => Aad::DaemonToken { user_id: *user_id },
+            Self::SharedAgentKey {
+                environment_id,
+                env_var,
+            } => shared_access::key_aad(*environment_id, env_var),
+            Self::SharedGitLogin { environment_id } => Aad::EnvironmentGitLogin {
+                environment_id: *environment_id,
+            },
         }
     }
 
@@ -154,6 +189,30 @@ impl Slot {
                     .col_expr(workspace::Column::DaemonToken, Expr::value(new))
                     .filter(workspace::Column::UserId.eq(*user_id))
                     .filter(workspace::Column::DaemonToken.eq(old))
+                    .exec(db)
+                    .await?
+                    .rows_affected
+            }
+            Self::SharedAgentKey {
+                environment_id,
+                env_var,
+            } => {
+                use environment_agent_key::Column;
+                environment_agent_key::Entity::update_many()
+                    .col_expr(Column::ValueEncrypted, Expr::value(new))
+                    .filter(Column::EnvironmentId.eq(*environment_id))
+                    .filter(Column::EnvVar.eq(env_var.as_str()))
+                    .filter(Column::ValueEncrypted.eq(old))
+                    .exec(db)
+                    .await?
+                    .rows_affected
+            }
+            Self::SharedGitLogin { environment_id } => {
+                use environment_git_login::Column;
+                environment_git_login::Entity::update_many()
+                    .col_expr(Column::TokenEncrypted, Expr::value(new))
+                    .filter(Column::EnvironmentId.eq(*environment_id))
+                    .filter(Column::TokenEncrypted.eq(old))
                     .exec(db)
                     .await?
                     .rows_affected
@@ -234,6 +293,32 @@ async fn slots(db: &DatabaseConnection) -> Result<Vec<(Slot, String)>, AppError>
                 token,
             ));
         }
+    }
+    for row in environment_agent_key::Entity::find()
+        .order_by_asc(environment_agent_key::Column::EnvironmentId)
+        .order_by_asc(environment_agent_key::Column::EnvVar)
+        .all(db)
+        .await?
+    {
+        out.push((
+            Slot::SharedAgentKey {
+                environment_id: row.environment_id,
+                env_var: row.env_var,
+            },
+            row.value_encrypted,
+        ));
+    }
+    for row in environment_git_login::Entity::find()
+        .order_by_asc(environment_git_login::Column::EnvironmentId)
+        .all(db)
+        .await?
+    {
+        out.push((
+            Slot::SharedGitLogin {
+                environment_id: row.environment_id,
+            },
+            row.token_encrypted,
+        ));
     }
 
     Ok(out)
@@ -504,6 +589,37 @@ mod tests {
         .insert(db)
         .await
         .unwrap();
+
+        let environment_id = crate::environments::default(db).await.unwrap().id;
+        environment_agent_key::ActiveModel {
+            environment_id: Set(environment_id),
+            env_var: Set("OPENAI_API_KEY".to_string()),
+            value_encrypted: Set(crypto::encrypt(
+                "sk-shared",
+                &shared_access::key_aad(environment_id, "OPENAI_API_KEY"),
+            )
+            .unwrap()),
+            set_by: Set("admin".to_string()),
+            updated_at: Set(Utc::now()),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        environment_git_login::ActiveModel {
+            environment_id: Set(environment_id),
+            host: Set("https://github.com".to_string()),
+            username: Set("acme-bot".to_string()),
+            token_encrypted: Set(crypto::encrypt(
+                "shared-token",
+                &Aad::EnvironmentGitLogin { environment_id },
+            )
+            .unwrap()),
+            set_by: Set("admin".to_string()),
+            updated_at: Set(Utc::now()),
+        }
+        .insert(db)
+        .await
+        .unwrap();
     }
 
     fn totals(reports: &[StoreReport]) -> (usize, usize, usize, usize, usize) {
@@ -558,19 +674,19 @@ mod tests {
             .unwrap();
 
             // Before: one legacy row, the rest bound and current.
-            assert_eq!(totals(&status(&db).await.unwrap()), (6, 5, 0, 1, 0));
+            assert_eq!(totals(&status(&db).await.unwrap()), (8, 7, 0, 1, 0));
             assert_eq!(legacy_count(&db).await.unwrap(), 1);
 
             // The new key becomes current, the old one decrypt-only.
             std::env::set_var("CITYHALL_SECRET_KEY", B64.encode(KEY_B));
             std::env::set_var("CITYHALL_SECRET_KEY_PREVIOUS", B64.encode(KEY_A));
-            assert_eq!(totals(&status(&db).await.unwrap()), (6, 0, 5, 1, 0));
+            assert_eq!(totals(&status(&db).await.unwrap()), (8, 0, 7, 1, 0));
 
             let report = rotate(&db).await.unwrap();
-            assert_eq!(report.rotated, 6);
+            assert_eq!(report.rotated, 8);
             assert!(report.unreadable.is_empty());
             assert!(report.skipped.is_empty());
-            assert_eq!(totals(&report.after), (6, 6, 0, 0, 0));
+            assert_eq!(totals(&report.after), (8, 8, 0, 0, 0));
             let row = workspace::Entity::find_by_id(tokenless)
                 .one(&db)
                 .await
@@ -580,7 +696,7 @@ mod tests {
 
             // The point of the exercise: the old key can now go away.
             std::env::remove_var("CITYHALL_SECRET_KEY_PREVIOUS");
-            assert_eq!(totals(&status(&db).await.unwrap()), (6, 6, 0, 0, 0));
+            assert_eq!(totals(&status(&db).await.unwrap()), (8, 8, 0, 0, 0));
             assert_eq!(legacy_count(&db).await.unwrap(), 0);
 
             // And the plaintexts survived the round trip.
@@ -596,6 +712,13 @@ mod tests {
             let env = agent_credentials::materialize(&db, user_id).await.unwrap();
             assert_eq!(env.pairs.len(), 1);
             assert_eq!(env.pairs[0].1.expose(), "sk-agent");
+            let environment_id = crate::environments::default(&db).await.unwrap().id;
+            let keys = shared_access::agent_keys(&db, environment_id)
+                .await
+                .unwrap();
+            assert_eq!(keys[0].1.expose(), "sk-shared");
+            let login = shared_access::git_login(&db, environment_id).await.unwrap();
+            assert_eq!(login.unwrap().token.expose(), "shared-token");
             let ws = workspace::Entity::find_by_id(user_id)
                 .one(&db)
                 .await
@@ -655,7 +778,7 @@ mod tests {
             );
             // The legacy SMTP row was still upgraded.
             assert_eq!(report.rotated, 1);
-            assert_eq!(totals(&report.after), (6, 5, 0, 0, 1));
+            assert_eq!(totals(&report.after), (8, 7, 0, 0, 1));
         });
     }
 

@@ -34,6 +34,7 @@ use crate::entities::{git_credential, git_ssh_key, user, workspace};
 use crate::environments;
 use crate::error::AppError;
 use crate::git_ssh;
+use crate::shared_access;
 
 /// Bundle format version this CityHall knows how to shape-check and compose.
 /// Matches aoe's `cityhall_bundle::SCHEMA_VERSION`.
@@ -114,6 +115,9 @@ pub struct GitCredentialResponse {
     pub username: String,
     /// Whether a token is stored. The token itself is never returned.
     pub token_set: bool,
+    /// The host of the login the caller's environment shares, which is used while
+    /// they have none of their own.
+    pub shared_host: Option<String>,
     /// Whether `CITYHALL_SECRET_KEY` is configured; without it nothing can be
     /// stored, so the form says so instead of failing on save.
     pub secret_key_available: bool,
@@ -127,6 +131,19 @@ pub struct UpdateGitCredentialRequest {
     pub token: Option<String>,
 }
 
+/// A submitted host and username, trimmed.
+pub fn checked_git_login(host: &str, username: &str) -> Result<(String, String), AppError> {
+    let host = host.trim().trim_end_matches('/');
+    let username = username.trim();
+    if host.is_empty() {
+        return Err(AppError::BadRequest("host is required"));
+    }
+    if username.is_empty() {
+        return Err(AppError::BadRequest("username is required"));
+    }
+    Ok((host.to_string(), username.to_string()))
+}
+
 /// GET /api/me/git-credential
 pub async fn get_git_credential(
     State(state): State<crate::state::AppState>,
@@ -138,6 +155,10 @@ pub async fn get_git_credential(
     let row = git_credential::Entity::find_by_id(caller.user.id)
         .one(&state.db)
         .await?;
+    let environment = environments::for_user(&state.db, &caller.user).await?;
+    let shared_host = shared_access::git_login(&state.db, environment.id)
+        .await?
+        .map(|login| login.host);
     Ok(Json(GitCredentialResponse {
         host: row
             .as_ref()
@@ -145,6 +166,7 @@ pub async fn get_git_credential(
             .unwrap_or_else(|| "https://github.com".to_string()),
         username: row.as_ref().map(|r| r.username.clone()).unwrap_or_default(),
         token_set: row.is_some(),
+        shared_host,
         secret_key_available: crypto::key_available(),
     }))
 }
@@ -157,14 +179,7 @@ pub async fn update_git_credential(
 ) -> Result<Json<GitCredentialResponse>, AppError> {
     caller.require("workspaces.use")?;
 
-    let host = body.host.trim().trim_end_matches('/').to_string();
-    let username = body.username.trim().to_string();
-    if host.is_empty() {
-        return Err(AppError::BadRequest("host is required"));
-    }
-    if username.is_empty() {
-        return Err(AppError::BadRequest("username is required"));
-    }
+    let (host, username) = checked_git_login(&body.host, &body.username)?;
 
     let existing = git_credential::Entity::find_by_id(caller.user.id)
         .one(&state.db)
@@ -386,13 +401,17 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
 
 /// The document of `owner`'s environment with their `[git]` section spliced in.
 async fn compose(db: &DatabaseConnection, owner: &user::Model) -> Result<String, AppError> {
-    let mut stored = environments::for_user(db, owner).await?.bundle;
+    let environment = environments::for_user(db, owner).await?;
+    let mut stored = environment.bundle;
     if stored.trim().is_empty() {
         stored = empty_bundle();
     }
 
     let mut table = parse_bundle(&stored)?;
-    table.insert("git".to_string(), git_table(db, owner).await?);
+    table.insert(
+        "git".to_string(),
+        git_table(db, owner, environment.id).await?,
+    );
     toml::to_string_pretty(&table)
         .map_err(|_| AppError::Internal("failed to serialize the workspace bundle"))
 }
@@ -402,7 +421,14 @@ async fn compose(db: &DatabaseConnection, owner: &user::Model) -> Result<String,
 ///
 /// The identity goes in even without a credential, so commits made inside a
 /// workspace are attributed correctly whether or not the user ever set a token.
-async fn git_table(db: &DatabaseConnection, owner: &user::Model) -> Result<toml::Value, AppError> {
+///
+/// The credential their environment shares stands in for a missing one. aoe takes
+/// one credential, so a person's own replaces it even for another host.
+pub async fn git_table(
+    db: &DatabaseConnection,
+    owner: &user::Model,
+    environment_id: i32,
+) -> Result<toml::Value, AppError> {
     let mut git = toml::Table::new();
     git.insert(
         "user_name".to_string(),
@@ -415,6 +441,7 @@ async fn git_table(db: &DatabaseConnection, owner: &user::Model) -> Result<toml:
         );
     }
 
+    let mut login = None;
     if let Some(cred) = git_credential::Entity::find_by_id(owner.id).one(db).await? {
         // A token that no longer decrypts (after a CITYHALL_SECRET_KEY rotation,
         // say) must not cost this user their whole bundle: without it the
@@ -426,20 +453,28 @@ async fn git_table(db: &DatabaseConnection, owner: &user::Model) -> Result<toml:
             &crypto::Aad::GitCredential { user_id: owner.id },
         ) {
             Ok(token) => {
-                git.insert(
-                    "credential_host".to_string(),
-                    toml::Value::String(cred.host),
-                );
-                git.insert(
-                    "credential_username".to_string(),
-                    toml::Value::String(cred.username),
-                );
-                git.insert("credential_token".to_string(), toml::Value::String(token));
+                login = Some(shared_access::GitLogin {
+                    host: cred.host,
+                    username: cred.username,
+                    token: crypto::Secret::new(token),
+                })
             }
             Err(e) => tracing::warn!(
                 user_id = owner.id,
                 "git credential could not be decrypted, serving the bundle without it: {e}"
             ),
+        }
+    }
+    if login.is_none() {
+        login = shared_access::git_login(db, environment_id).await?;
+    }
+    if let Some(login) = login {
+        for (key, value) in [
+            ("credential_host", login.host),
+            ("credential_username", login.username),
+            ("credential_token", login.token.expose().to_string()),
+        ] {
+            git.insert(key.to_string(), toml::Value::String(value));
         }
     }
 
@@ -776,13 +811,14 @@ remote = "https://github.com/agent-of-empires/cityhall.git"
                     .unwrap();
                 }
 
-                let mine = git_table(&db, &alice).await.unwrap();
+                let env = environments::default(&db).await.unwrap().id;
+                let mine = git_table(&db, &alice, env).await.unwrap();
                 assert!(mine.get("ssh_private_key").is_some());
                 // Never one without the other: a key with no host keys to check
                 // against is what StrictHostKeyChecking exists to refuse.
                 assert!(mine.get("ssh_known_hosts").is_some());
 
-                let theirs = git_table(&db, &bob).await.unwrap();
+                let theirs = git_table(&db, &bob, env).await.unwrap();
                 assert!(
                     theirs.get("ssh_private_key").is_none(),
                     "a key from another user's row must not be served: {theirs:?}"

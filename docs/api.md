@@ -241,10 +241,11 @@ Renaming to an existing username returns `409`; an unknown `role_id` returns
 ### `DELETE /api/users/{id}`
 
 Requires `users.write`. Deletes a user. Deleting your own account returns `400`.
-Returns:
+`change_shared_access` is the environment whose [shared access](workspaces.md#shared-access)
+the person could read, or `null`. Returns:
 
 ```json
-{ "deleted": true }
+{ "deleted": true, "change_shared_access": { "id": 1, "name": "Default" } }
 ```
 
 ### `GET /api/permissions`
@@ -338,6 +339,42 @@ the whole change. A change reaches a workspace at its next start.
 
 Requires `settings.write`. The default environment, and one that users are
 assigned to, cannot be deleted (`409`). Returns `{ "deleted": true }`.
+
+### `GET /api/environments/{id}/shared-access`
+
+Requires `settings.read`. The agent keys and the git login everybody in the
+environment shares. `agent_keys` is always the whole supported set. A secret is
+never returned. `usable` is false when it no longer decrypts, and `person_left` is
+true when somebody who could read it has been deleted since it was saved.
+
+```json
+{
+  "secret_key_available": true,
+  "agent_keys": [
+    {
+      "env_var": "ANTHROPIC_API_KEY",
+      "label": "Anthropic API key (Claude)",
+      "stored": {
+        "usable": true,
+        "set_by": "nina",
+        "updated_at": "2026-12-18T09:12:00Z",
+        "person_left": false
+      }
+    }
+  ],
+  "git_login": null
+}
+```
+
+### `PUT /api/environments/{id}/shared-access/agent-keys/{env_var}`
+
+Requires `settings.write`. Takes `{ "value": "sk-..." }`, stores or replaces the
+key, and returns the same shape as `GET`. `DELETE` removes it.
+
+### `PUT /api/environments/{id}/shared-access/git-login`
+
+Requires `settings.write`. Takes `host`, `username` and `token`, all required also
+for a change, and returns the same shape as `GET`. `DELETE` removes the login.
 
 ### `GET /api/settings/smtp`
 
@@ -733,9 +770,9 @@ ignored if sent.
 `agents` that is not in the catalog is rejected with 400 and nothing is stored.
 
 `agents` are the default environment's. The field is optional, and the three
-cases differ: omitting it preserves the stored set, `[]` clears it, and a list replaces it. Omission preserves rather
-than clears so a client that predates the field cannot wipe the selection just by
-saving the idle timeout.
+cases differ: omitting it preserves the stored set, `[]` clears it, and a list
+replaces it. Omission preserves rather than clears so a client that predates the
+field cannot wipe the selection just by saving the idle timeout.
 
 ### `GET /api/me/agent-credentials`
 
@@ -752,13 +789,15 @@ returned.
       "env_var": "ANTHROPIC_API_KEY",
       "label": "Anthropic API key (Claude)",
       "value_set": true,
-      "usable": true
+      "usable": true,
+      "shared": false
     },
     {
       "env_var": "OPENAI_API_KEY",
       "label": "OpenAI API key (Codex)",
       "value_set": false,
-      "usable": false
+      "usable": false,
+      "shared": true
     }
   ]
 }
@@ -769,6 +808,8 @@ this user's credential for this variable, so `value_set` true with `usable` fals
 means either a `CITYHALL_SECRET_KEY` change without a
 [rotation](configuration.md#rotating-the-key), or a value that does not belong to
 this row. `secret_key_available` false means nothing can be stored at all.
+`shared` is whether the user's environment shares a value for the variable, which
+is used while they have none of their own for that provider.
 
 ### `PUT /api/me/agent-credentials/{env_var}`
 

@@ -132,6 +132,9 @@ function CredentialRow({
       {credential.value_set && !credential.usable && (
         <ErrorText>Stored value cannot be read, it must be re-entered.</ErrorText>
       )}
+      {credential.shared && !credential.value_set && (
+        <p className="text-[13px] text-text-dim">Shared by the environment. One entered here replaces it.</p>
+      )}
 
       <div className="flex items-end gap-2">
         <div className="flex-1">

@@ -6,6 +6,7 @@ pub mod oidc;
 pub mod roles;
 pub mod settings;
 pub mod setup;
+pub mod shared_access;
 pub mod signup;
 pub mod users;
 pub mod workspace_config;

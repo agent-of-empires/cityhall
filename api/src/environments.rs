@@ -4,7 +4,8 @@
 
 use chrono::Utc;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, IntoActiveModel,
+    QueryFilter, QuerySelect, Set,
 };
 
 use crate::entities::{environment, user};
@@ -46,6 +47,24 @@ pub async fn for_user_id(
         .await?
         .ok_or(AppError::NotFound("user not found"))?;
     for_user(db, &user).await
+}
+
+/// Ids of the people who use `environment`.
+pub async fn people(
+    db: &impl ConnectionTrait,
+    environment: &environment::Model,
+) -> Result<Vec<i32>, AppError> {
+    let mut uses_it = Condition::any().add(user::Column::EnvironmentId.eq(environment.id));
+    if environment.is_default {
+        uses_it = uses_it.add(user::Column::EnvironmentId.is_null());
+    }
+    Ok(user::Entity::find()
+        .select_only()
+        .column(user::Column::Id)
+        .filter(uses_it)
+        .into_tuple()
+        .all(db)
+        .await?)
 }
 
 /// Replace the default environment's config bundle. Writes only the bundle's

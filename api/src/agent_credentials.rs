@@ -29,6 +29,8 @@ const MAX_VALUE_LEN: usize = 8 * 1024;
 pub struct CredentialKind {
     pub env_var: &'static str,
     pub label: &'static str,
+    /// Variables of one provider are alternatives for the same login.
+    pub provider: &'static str,
 }
 
 /// Every variable a user may store, and nothing else.
@@ -36,26 +38,32 @@ pub const CATALOG: &[CredentialKind] = &[
     CredentialKind {
         env_var: "ANTHROPIC_API_KEY",
         label: "Anthropic API key (Claude)",
+        provider: "anthropic",
     },
     CredentialKind {
         env_var: "ANTHROPIC_AUTH_TOKEN",
         label: "Anthropic auth token (Claude via a gateway)",
+        provider: "anthropic",
     },
     CredentialKind {
         env_var: "CLAUDE_CODE_OAUTH_TOKEN",
         label: "Claude Code OAuth token (subscription login)",
+        provider: "anthropic",
     },
     CredentialKind {
         env_var: "OPENAI_API_KEY",
         label: "OpenAI API key (Codex)",
+        provider: "openai",
     },
     CredentialKind {
         env_var: "GEMINI_API_KEY",
         label: "Gemini API key",
+        provider: "gemini",
     },
     CredentialKind {
         env_var: "OPENROUTER_API_KEY",
         label: "OpenRouter API key (OpenCode)",
+        provider: "openrouter",
     },
 ];
 
@@ -155,6 +163,28 @@ impl AgentEnv {
                 ),
             }
         }
+        self.pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        self.fingerprint = fingerprint(&self.pairs);
+        self
+    }
+
+    /// Add an environment's shared keys for the providers that have none yet.
+    ///
+    /// By provider rather than by variable: an agent given two variables picks
+    /// one by its own rules, so a shared API key next to a person's own
+    /// subscription token could win over it.
+    pub fn with_shared(mut self, shared: Vec<(String, Secret)>) -> Self {
+        let provider = |name: &str| lookup(name).map(|kind| kind.provider);
+        let taken: Vec<&str> = self
+            .pairs
+            .iter()
+            .filter_map(|(name, _)| provider(name))
+            .collect();
+        self.pairs.extend(
+            shared
+                .into_iter()
+                .filter(|(name, _)| provider(name).is_some_and(|p| !taken.contains(&p))),
+        );
         self.pairs.sort_by(|a, b| a.0.cmp(&b.0));
         self.fingerprint = fingerprint(&self.pairs);
         self
@@ -374,6 +404,41 @@ mod tests {
         assert_eq!(merged.pairs.len(), 2);
         assert_eq!(exposed(&merged, "OPENAI_API_KEY"), Some("user-key"));
         assert_eq!(exposed(&merged, "_VALID_2"), Some("accepted"));
+    }
+
+    fn shared(pairs: &[(&str, &str)]) -> Vec<(String, Secret)> {
+        env(pairs).pairs
+    }
+
+    #[test]
+    fn a_shared_key_fills_only_a_provider_without_a_key() {
+        let all = shared(&[
+            ("ANTHROPIC_API_KEY", "shared-claude"),
+            ("OPENAI_API_KEY", "shared-openai"),
+            ("GEMINI_API_KEY", "shared-gemini"),
+        ]);
+        let env = env(&[("CLAUDE_CODE_OAUTH_TOKEN", "own-claude")])
+            .merge_operator(operator(&[
+                ("OPENAI_API_KEY", "operator-openai"),
+                // Configures Gemini without being a key for it.
+                ("GOOGLE_GEMINI_BASE_URL", "https://gateway.example"),
+            ]))
+            .with_shared(all);
+
+        assert_eq!(exposed(&env, "ANTHROPIC_API_KEY"), None);
+        assert_eq!(exposed(&env, "CLAUDE_CODE_OAUTH_TOKEN"), Some("own-claude"));
+        assert_eq!(exposed(&env, "OPENAI_API_KEY"), Some("operator-openai"));
+        assert_eq!(exposed(&env, "GEMINI_API_KEY"), Some("shared-gemini"));
+    }
+
+    /// Otherwise the update that brings shared access would recreate every
+    /// running workspace.
+    #[test]
+    fn nothing_shared_leaves_the_fingerprint_alone() {
+        let own = env(&[("OPENAI_API_KEY", "k"), ("ANTHROPIC_API_KEY", "k")]);
+        let before = own.clone().merge_operator(Vec::new());
+        assert_eq!(before.clone().with_shared(Vec::new()), before);
+        assert_eq!(env(&[]).with_shared(Vec::new()).fingerprint, "");
     }
 
     #[test]

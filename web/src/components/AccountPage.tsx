@@ -144,6 +144,12 @@ export function AccountPage({ me }: { me: Me }) {
                       </ErrorText>
                     )}
 
+                    {cred?.shared_host && !cred.token_set && (
+                      <p className="text-[13px] text-text-dim">
+                        Your environment shares a login for {cred.shared_host}. One entered here replaces it.
+                      </p>
+                    )}
+
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                       <Field label="Host">
                         <Input

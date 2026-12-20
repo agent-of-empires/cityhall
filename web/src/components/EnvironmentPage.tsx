@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, can, type AvailableAgent, type Environment, type EnvironmentUpdate, type Me } from "../lib/api";
 import {
@@ -19,13 +19,13 @@ import {
 } from "../lib/bundleForm";
 import { docForAgents, nameFromRemote, peopleLabel, shortRemote, toggleAgent } from "../lib/environments";
 import { PageBody, PageHeader } from "./AppShell";
+import { AddRow, message, RowButton, Section, useDialogSave } from "./EnvironmentParts";
 import { NameDialog } from "./EnvironmentsPage";
-import { Banner, Button, Card, Checkbox, ErrorText, Field, Input, Modal, Select } from "./ui";
+import { SharedAccessSection } from "./SharedAccess";
+import { Banner, Button, Checkbox, ErrorText, Field, Input, Modal, Select } from "./ui";
 
 type Change = (current: Environment) => EnvironmentUpdate;
 type Dialog = { kind: "name" } | { kind: "text" } | { kind: "project"; index: number | null };
-
-const message = (e: unknown) => (e instanceof ApiError ? e.message : "could not save the change");
 
 /** The document of a stored environment, or an empty one to show beside the
  *  notice that it cannot be read. */
@@ -167,16 +167,7 @@ export function EnvironmentPage({ me }: { me: Me }) {
             />
           ))}
           {projects.length === 0 && <Row>No projects yet, so there is nothing to start a session in.</Row>}
-          {!locked && (
-            <button
-              type="button"
-              onClick={() => setDialog({ kind: "project", index: null })}
-              className="flex min-h-11 w-full items-center gap-2 rounded-md text-sm font-medium text-text-dim hover:text-text focus-visible:ring-2 focus-visible:ring-accent-hover focus-visible:outline-none"
-            >
-              <Plus size={16} />
-              Add project
-            </button>
-          )}
+          {!locked && <AddRow onClick={() => setDialog({ kind: "project", index: null })}>Add project</AddRow>}
         </Section>
 
         <Section
@@ -208,6 +199,8 @@ export function EnvironmentPage({ me }: { me: Me }) {
             </Select>
           </SettingRow>
         </Section>
+
+        <SharedAccessSection environment={env} canWrite={canWrite} />
 
         <Section title="Settings" help="How aoe behaves in these workspaces.">
           {FIELDS.map((field) => (
@@ -301,46 +294,8 @@ function BackLink() {
   );
 }
 
-/** A titled card whose children are its rows. */
-function Section({ title, help, children }: { title: string; help: string; children: ReactNode }) {
-  return (
-    <section className="mt-6" aria-label={title}>
-      <h2 className="text-sm font-semibold text-text-bright max-md:text-base">{title}</h2>
-      <p className="mt-1 mb-2 text-[13px] text-text-dim">{help}</p>
-      <Card className="flex flex-col divide-y divide-border-soft py-1! [&>*]:py-3">{children}</Card>
-    </section>
-  );
-}
-
 function Row({ children }: { children: ReactNode }) {
   return <p className="text-sm text-text-dim">{children}</p>;
-}
-
-function RowButton({
-  title,
-  detail,
-  disabled,
-  onClick,
-}: {
-  title: string;
-  detail: string;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      className="group flex w-full items-center gap-3 rounded-md text-left focus-visible:ring-2 focus-visible:ring-accent-hover focus-visible:outline-none"
-    >
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm wrap-anywhere text-text-bright">{title}</span>
-        <span className="block text-[13px] wrap-anywhere text-text-dim">{detail}</span>
-      </span>
-      {!disabled && <ChevronRight size={18} className="shrink-0 text-text-hint group-hover:text-text" aria-hidden />}
-    </button>
-  );
 }
 
 function SettingRow({ label, help, children }: { label: string; help?: string; children: ReactNode }) {
@@ -567,22 +522,4 @@ function TextDialog({
       </div>
     </Modal>
   );
-}
-
-/** Busy and error state of a dialog whose save closes it. */
-function useDialogSave() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function run(action: () => Promise<void>, fallback?: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      await action();
-    } catch (e) {
-      setError(fallback ?? message(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return { busy, error, run };
 }

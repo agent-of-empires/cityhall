@@ -75,7 +75,7 @@ fn response(env: environment::Model, assignments: &[Option<i32>]) -> Environment
     }
 }
 
-async fn find(db: &DatabaseConnection, id: i32) -> Result<environment::Model, AppError> {
+pub async fn find(db: &DatabaseConnection, id: i32) -> Result<environment::Model, AppError> {
     environment::Entity::find_by_id(id)
         .one(db)
         .await?

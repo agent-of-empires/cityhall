@@ -15,8 +15,8 @@ use tower_http::trace::TraceLayer;
 
 use crate::error::AppError;
 use crate::handlers::{
-    agent_credentials, auth, dashboard, environments, oidc, roles, settings, setup, signup, users,
-    workspace_config, workspaces,
+    agent_credentials, auth, dashboard, environments, oidc, roles, settings, setup, shared_access,
+    signup, users, workspace_config, workspaces,
 };
 use crate::mailer::base_url;
 use crate::proxy;
@@ -105,6 +105,15 @@ pub fn api_router(state: AppState) -> Router {
         .route(
             "/environments/{id}",
             patch(environments::update).delete(environments::delete),
+        )
+        .route("/environments/{id}/shared-access", get(shared_access::get))
+        .route(
+            "/environments/{id}/shared-access/agent-keys/{env_var}",
+            put(shared_access::put_agent_key).delete(shared_access::delete_agent_key),
+        )
+        .route(
+            "/environments/{id}/shared-access/git-login",
+            put(shared_access::put_git_login).delete(shared_access::delete_git_login),
         )
         .route("/settings/setup", get(setup::get).put(setup::update))
         .route(
