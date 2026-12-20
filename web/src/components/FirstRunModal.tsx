@@ -42,11 +42,11 @@ export function FirstRunModal({ proxyOrigin, onFinish }: { proxyOrigin: string |
     <Modal
       title={`Getting started · step ${step + 1} of ${STEP_COUNT}`}
       footer={
-        <div className="flex w-full items-center justify-between gap-3">
+        <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <Button variant="ghost" disabled={busy} onClick={() => void finish(false)}>
             {step === 0 ? "Skip" : "I'll do this later"}
           </Button>
-          <div className="flex gap-2">
+          <div className="flex gap-2 max-md:w-full">
             <Button disabled={step === 0 || busy} onClick={() => setStep(step - 1)}>
               Back
             </Button>
@@ -96,7 +96,7 @@ function HowItWorksStep() {
         title="How your workspace works"
         subcopy="One long-lived aoe instance, yours alone, with its own persistent volume."
       />
-      <div className="grid grid-cols-3 gap-2.5">
+      <div className="grid gap-2.5 md:grid-cols-3">
         <InfoTile eyebrow="YOU OPEN IT" body="Starts on the first request. No start button." />
         <InfoTile eyebrow="IDLE TIMEOUT" body="Stops. Everything on the volume is kept." />
         <InfoTile eyebrow="YOU RETURN" body="Resumes exactly where you left it." />

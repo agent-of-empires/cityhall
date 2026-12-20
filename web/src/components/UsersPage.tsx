@@ -7,7 +7,9 @@ import {
   Input,
   StatusText,
   Tag,
+  rowActionClass,
   tableCardClass,
+  tableClass,
   tableHeadClass,
   tdClass,
   thClass,
@@ -90,7 +92,7 @@ export function UsersPage({ me }: { me: Me }) {
         />
 
         <div className={tableCardClass}>
-          <table className="w-full text-sm">
+          <table className={tableClass}>
             <thead>
               <tr className={tableHeadClass}>
                 <th className={thClass}>Username</th>
@@ -127,7 +129,7 @@ export function UsersPage({ me }: { me: Me }) {
                           <button
                             type="button"
                             onClick={() => setDialog({ user: u })}
-                            className="font-mono text-xs text-text-faint hover:text-text"
+                            className={`${rowActionClass} font-mono text-xs text-text-faint hover:text-text`}
                           >
                             edit
                           </button>
@@ -136,7 +138,7 @@ export function UsersPage({ me }: { me: Me }) {
                           <button
                             type="button"
                             onClick={() => remove(u)}
-                            className="font-mono text-xs text-error hover:text-error/80"
+                            className={`${rowActionClass} font-mono text-xs text-error hover:text-error/80`}
                           >
                             del
                           </button>
@@ -148,7 +150,7 @@ export function UsersPage({ me }: { me: Me }) {
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={5} className={`${tdClass} py-8 text-center text-text-dim`}>
+                  <td colSpan={5} className={`${tdClass} py-8 text-center text-text-dim max-md:w-full`}>
                     {users.length === 0 ? "No users yet." : "No users match this filter."}
                   </td>
                 </tr>

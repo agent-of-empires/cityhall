@@ -462,13 +462,24 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
   const callbackUrl = oidc ? `${window.location.origin}${oidc.callback_path}` : "";
 
   return (
-    <div className="flex h-screen bg-canvas text-text">
-      <aside className="flex w-[288px] shrink-0 flex-col border-r border-border-soft bg-surface py-[22px]">
-        <div className="flex items-center gap-2.5 px-[22px] pb-5">
+    <div className="flex h-dvh bg-canvas text-text max-md:flex-col">
+      <aside className="flex shrink-0 flex-col py-[22px] max-md:gap-2 max-md:pt-4 max-md:pb-0 md:w-[288px]">
+        <div className="flex items-center gap-2.5 px-[22px] pb-5 max-md:px-4 max-md:pb-0">
           <img src="/logo.svg" alt="" className="h-[22px] w-[22px]" />
-          <span className="font-mono text-[13.5px] font-semibold text-text-bright">CityHall setup</span>
+          <span className="text-sm font-semibold text-text-bright max-md:text-base">CityHall setup</span>
         </div>
-        <div className="flex flex-col gap-px px-3">
+        {/* On a phone the rail has no room for the names. */}
+        <div className="px-4 md:hidden">
+          <Select aria-label="Setup step" value={stepIndex} onChange={(e) => goToStep(Number(e.target.value))}>
+            {steps.map((step, i) => (
+              <option key={step.key} value={i}>
+                {i + 1}. {step.label}
+                {step.done && " ✓"}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="flex flex-col gap-px px-3 max-md:hidden">
           {steps.map((step, i) => {
             const current = i === stepIndex;
             return (
@@ -493,7 +504,7 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
                 >
                   {step.done ? <Check size={11} strokeWidth={2.5} /> : i + 1}
                 </span>
-                <span className={clsx("text-[13px]", current ? "font-medium text-text-bright" : "text-text-dim")}>
+                <span className={clsx("text-sm", current ? "font-medium text-text-bright" : "text-text-dim")}>
                   {step.label}
                 </span>
               </button>
@@ -501,14 +512,14 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
           })}
         </div>
         <div className="flex-1" />
-        <p className="px-[22px] text-[12.5px] leading-relaxed text-text-hint">
+        <p className="px-[22px] max-md:px-4 text-[12.5px] leading-relaxed text-text-hint">
           Leave whenever you like. Anything unfinished waits for you as a checklist on the dashboard.
         </p>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex-1 overflow-y-auto">
-          <div className="max-w-[640px] px-16 pt-14 pb-10">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="relative flex-1 overflow-y-auto">
+          <div className="max-w-[640px] px-4 pt-6 pb-10 md:px-16 md:pt-14">
             <div className="mb-3.5 font-mono text-[11px] tracking-[0.13em] text-accent uppercase">
               Step {stepIndex + 1} of {SETUP_STEPS.length}
             </div>
@@ -637,7 +648,7 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
           </div>
         </div>
 
-        <div className="flex items-center justify-between border-t border-border-soft bg-surface px-16 py-3.5">
+        <div className="flex items-center justify-between border-t border-border-soft px-4 py-3.5 md:px-16">
           <div>
             {!currentStepDef.required && (
               <Button variant="ghost" onClick={() => void handleSkip()} disabled={stepSaving}>
@@ -711,7 +722,7 @@ function VersionStep({
         </>
       }
     >
-      <div className="grid max-w-[520px] grid-cols-2 gap-3.5">
+      <div className="grid max-w-[520px] gap-3.5 sm:grid-cols-2">
         <Field
           label="Default version"
           help={versions.length === 0 ? "No release catalog available; type a version tag directly." : undefined}
@@ -759,7 +770,7 @@ function AgentsStep({
       title="Which agents should a workspace arrive with?"
       subcopy="Ticked agents install themselves the first time a workspace boots, so someone opens one that is ready to use. This is a default, not a restriction: a user can install and run anything else."
     >
-      <div className="grid max-w-[520px] grid-cols-2 gap-2">
+      <div className="grid max-w-[520px] gap-2 sm:grid-cols-2">
         {availableAgents.map((agent) => {
           const on = agents.includes(agent.name);
           return (
@@ -777,7 +788,7 @@ function AgentsStep({
             >
               <span
                 className={clsx(
-                  "flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border-[1.5px] text-white",
+                  "flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border-[1.5px] text-on-accent",
                   on ? "border-accent bg-accent" : "border-border",
                 )}
               >
@@ -820,7 +831,7 @@ function ProjectsStep({
     >
       <div className="flex max-w-[600px] flex-col gap-2.5">
         {rows.map((row, i) => (
-          <div key={i} className="grid grid-cols-[1fr_1.6fr_0.8fr_auto] items-end gap-2">
+          <div key={i} className="grid items-end gap-2 md:grid-cols-[1fr_1.6fr_0.8fr_auto]">
             <Field label="Name">
               <Input
                 value={row.name}
@@ -923,7 +934,7 @@ function EmailStep({
           SMTP is configured through environment variables, so these fields are read-only.
         </Card>
       )}
-      <div className="grid max-w-[520px] grid-cols-2 gap-3.5">
+      <div className="grid max-w-[520px] gap-3.5 sm:grid-cols-2">
         <Field label="Host">
           <Input
             value={host}
@@ -1071,7 +1082,7 @@ function SsoStep({
           {oidcEnvManaged ? (
             <p className="text-[12.5px] text-text-dim">Configured through environment variables; managed there.</p>
           ) : (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Issuer URL">
                 <Input
                   value={issuer}
@@ -1117,7 +1128,7 @@ function SsoStep({
             </div>
             <Toggle checked={signupEnabled} onChange={setSignupEnabled} label="Enable public sign-up" />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Allowed domains">
               <Input
                 value={signupAllowedDomains}

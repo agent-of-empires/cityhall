@@ -17,7 +17,9 @@ import {
   SectionLabel,
   Select,
   StatusText,
+  rowActionClass,
   tableCardClass,
+  tableClass,
   tableHeadClass,
   tdClass,
   thClass,
@@ -320,7 +322,7 @@ function AdminWorkspaces({ me }: { me: Me }) {
             </div>
           )}
 
-          <table className="w-full text-sm">
+          <table className={tableClass}>
             <thead className={tableHeadClass}>
               <tr>
                 {canWrite && <th className={clsx(thClass, "w-9")} />}
@@ -383,7 +385,7 @@ function AdminWorkspaces({ me }: { me: Me }) {
                                   "could not set version",
                                 )
                               }
-                              className="w-44"
+                              className="w-44 md:min-w-36"
                             >
                               <option value="">
                                 {item.effective_version ? `default (${item.effective_version})` : "default"}
@@ -417,7 +419,11 @@ function AdminWorkspaces({ me }: { me: Me }) {
                           )}
                         </div>
                       </td>
-                      <td className={clsx(tdClass, "text-text-dim")} title={item.mode_note ?? undefined}>
+                      <td
+                        data-label="Mode (next start)"
+                        className={clsx(tdClass, "text-text-dim")}
+                        title={item.mode_note ?? undefined}
+                      >
                         {WORKSPACE_MODE_LABEL[item.mode]}
                         {item.mode_note && <span className="ml-1.5 font-mono text-xs text-waiting">limited</span>}
                         {item.restart_pending && (
@@ -429,37 +435,46 @@ function AdminWorkspaces({ me }: { me: Me }) {
                           </span>
                         )}
                       </td>
-                      <td className={clsx(tdClass, "font-mono text-text-dim")}>
+                      <td data-label="Last active" className={clsx(tdClass, "font-mono text-text-dim")}>
                         {item.last_active_at ? new Date(item.last_active_at).toLocaleString() : "-"}
                       </td>
                       {act && (
                         <>
                           <td
+                            data-label="Running"
                             className={clsx(tdClass, "font-mono text-text-dim", act.stale && "opacity-50")}
                             title={stale}
                           >
                             {act.running}
                           </td>
                           <td
+                            data-label="Waiting"
                             className={clsx(tdClass, "font-mono text-text-dim", act.stale && "opacity-50")}
                             title={stale}
                           >
                             {act.waiting}
                           </td>
                           <td
+                            data-label="Approvals"
                             className={clsx(tdClass, "font-mono text-text-dim", act.stale && "opacity-50")}
                             title={stale}
                           >
                             {act.approvals}
                           </td>
                           <td
+                            data-label="Last session access"
                             className={clsx(tdClass, "font-mono text-text-dim", act.stale && "opacity-50")}
                             title={stale}
                           >
                             {act.lastAccess}
                           </td>
                           <td
-                            className={clsx(tdClass, "max-w-[240px] truncate text-text-dim", act.stale && "opacity-50")}
+                            data-label="Last error"
+                            className={clsx(
+                              tdClass,
+                              "truncate text-text-dim md:max-w-[240px]",
+                              act.stale && "opacity-50",
+                            )}
                             title={act.lastError}
                           >
                             {act.lastError}
@@ -468,7 +483,7 @@ function AdminWorkspaces({ me }: { me: Me }) {
                       )}
                       {canWrite && (
                         <td className={tdClass}>
-                          <div className="flex justify-end gap-3.5">
+                          <div className="flex flex-wrap justify-end gap-x-3.5 gap-y-1 max-md:gap-x-2 max-md:gap-y-0 md:min-w-[130px]">
                             {canImpersonate && item.user_id !== me.id && (
                               <RowAction
                                 onClick={() => openAsAdmin(item)}
@@ -526,7 +541,10 @@ function AdminWorkspaces({ me }: { me: Me }) {
                     </tr>
                     {canWrite && item.user_id === expandedUserId && (
                       <tr className={trClass}>
-                        <td colSpan={canActivity ? 11 : 6} className="bg-surface-elevated px-[18px] py-4">
+                        <td
+                          colSpan={canActivity ? 11 : 6}
+                          className="bg-surface-elevated px-[18px] py-4 max-md:-mx-4 max-md:-my-3 max-md:w-[calc(100%+2rem)] max-md:px-2"
+                        >
                           {/* Status is already visible in the row above: an admin seeding or
                             rotating a credential can see whether that user's workspace is
                             currently running before using the existing start/stop controls
@@ -546,7 +564,7 @@ function AdminWorkspaces({ me }: { me: Me }) {
                 <tr>
                   <td
                     colSpan={(canWrite ? 6 : 4) + (canActivity ? 5 : 0)}
-                    className="px-4 py-6 text-center text-text-hint"
+                    className="px-4 py-6 text-center text-text-hint max-md:w-full"
                   >
                     No users.
                   </td>
@@ -596,6 +614,7 @@ function RowAction({
       disabled={disabled}
       onClick={onClick}
       className={clsx(
+        rowActionClass,
         "rounded-sm font-mono text-[11.5px] transition-colors",
         "focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none",
         "disabled:cursor-not-allowed disabled:opacity-40",
@@ -660,7 +679,7 @@ function MemberWorkspace({ me }: { me: Me }) {
       <PageHeader title="My workspace" meta="docker backend" />
       <PageBody className="max-w-[880px]">
         <div className="flex flex-col gap-[18px]">
-          <div className="flex items-start justify-between gap-6">
+          <div className="flex items-start justify-between gap-6 max-md:flex-col max-md:gap-4">
             <div className="flex flex-col gap-2">
               <h2 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-text-bright">
                 Your workspace is ready
@@ -681,12 +700,17 @@ function MemberWorkspace({ me }: { me: Me }) {
                 </p>
               )}
             </div>
-            <Button variant="primary" className="h-[38px] shrink-0" disabled={!proxyOrigin} onClick={openWorkspace}>
+            <Button
+              variant="primary"
+              className="shrink-0 max-md:w-full"
+              disabled={!proxyOrigin}
+              onClick={openWorkspace}
+            >
               Open workspace <ExternalLink size={14} />
             </Button>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid gap-3 md:grid-cols-3">
             <InfoCard
               eyebrow="YOU OPEN IT"
               body="The container starts on the first request. There is no start button."
@@ -737,7 +761,7 @@ function ChecklistRow({ done, label, last }: { done: boolean; label: ReactNode; 
   const row = (
     <div
       className={clsx(
-        "flex items-center gap-2.5 px-[17px] py-3",
+        "flex items-center gap-2.5 px-[17px] py-3 max-md:min-h-11",
         !last && "border-b border-border-soft",
         !done && "cursor-pointer transition-colors hover:bg-surface-hover",
       )}

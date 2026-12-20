@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import type { Dashboard, MetricScope, WorkspaceUsage } from "../../lib/api";
 import { formatBytes, formatPercent } from "../../lib/dashboardLayout";
-import { Meter, SectionLabel, StatusText, tableHeadClass, thClass, trClass, tdClass } from "../ui";
+import { Meter, SectionLabel, StatusText, tableClass, tableHeadClass, thClass, trClass, tdClass } from "../ui";
 import { WORKSPACE_STATUS_META } from "../../lib/workspaceStatus";
 
 /// What the system figures actually measure. Shown next to them because
@@ -82,7 +82,7 @@ export function SystemUsageWidget({ data }: { data: Dashboard }) {
 export function FleetStatusWidget({ data }: { data: Dashboard }) {
   const { summary } = data;
   return (
-    <div className="grid grid-cols-3 gap-4">
+    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
       <Stat label="Running" value={<span className="text-running">{summary.running}</span>} />
       <Stat label="Stopped" value={String(summary.stopped)} />
       <Stat label="Not created" value={<span className="text-text-dim">{summary.not_created}</span>} />
@@ -101,7 +101,7 @@ export function ContainersWidget({ data }: { data: Dashboard }) {
       {!data.usage_supported && (
         <p className="text-xs text-text-hint">Resource usage is not available on this workspace backend.</p>
       )}
-      <table className="w-full text-sm">
+      <table className={tableClass}>
         <thead>
           <tr className={tableHeadClass}>
             <th className={thClass}>User</th>
@@ -146,12 +146,14 @@ export function ContainersWidget({ data }: { data: Dashboard }) {
                   )}
                 </td>
                 {data.usage_supported && (
-                  <td className={clsx(tdClass, "text-right text-text-dim")}>
+                  <td data-label="CPU" className={clsx(tdClass, "text-right text-text-dim")}>
                     {u ? formatPercent(u.cpu_percent) : "-"}
                   </td>
                 )}
                 {data.usage_supported && (
-                  <td className={clsx(tdClass, "text-right text-text-dim")}>{u ? formatBytes(u.memory_bytes) : "-"}</td>
+                  <td data-label="Memory" className={clsx(tdClass, "text-right text-text-dim")}>
+                    {u ? formatBytes(u.memory_bytes) : "-"}
+                  </td>
                 )}
               </tr>
             );

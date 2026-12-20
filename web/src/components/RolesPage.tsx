@@ -10,7 +10,9 @@ import {
   Modal,
   SectionLabel,
   Tag,
+  rowActionClass,
   tableCardClass,
+  tableClass,
   tableHeadClass,
   tdClass,
   thClass,
@@ -76,7 +78,7 @@ export function RolesPage({ me }: { me: Me }) {
         {error && <ErrorText>{error}</ErrorText>}
 
         <div className={tableCardClass}>
-          <table className="w-full text-sm">
+          <table className={tableClass}>
             <thead>
               <tr className={tableHeadClass}>
                 <th className={thClass}>Name</th>
@@ -105,14 +107,16 @@ export function RolesPage({ me }: { me: Me }) {
                       )}
                     </div>
                   </td>
-                  <td className={`${tdClass} font-mono text-text-dim`}>{r.user_count}</td>
+                  <td data-label="Users" className={`${tdClass} font-mono text-text-dim`}>
+                    {r.user_count}
+                  </td>
                   <td className={tdClass}>
                     <div className="flex justify-end gap-3">
                       {canWrite && r.name !== "admin" && (
                         <button
                           type="button"
                           onClick={() => setDialog({ role: r })}
-                          className="font-mono text-xs text-text-faint hover:text-text"
+                          className={`${rowActionClass} font-mono text-xs text-text-faint hover:text-text`}
                         >
                           edit
                         </button>
@@ -121,7 +125,7 @@ export function RolesPage({ me }: { me: Me }) {
                         <button
                           type="button"
                           onClick={() => remove(r)}
-                          className="font-mono text-xs text-error hover:text-error/80"
+                          className={`${rowActionClass} font-mono text-xs text-error hover:text-error/80`}
                         >
                           del
                         </button>
@@ -132,7 +136,7 @@ export function RolesPage({ me }: { me: Me }) {
               ))}
               {roles.length === 0 && (
                 <tr>
-                  <td colSpan={4} className={`${tdClass} py-8 text-center text-text-dim`}>
+                  <td colSpan={4} className={`${tdClass} py-8 text-center text-text-dim max-md:w-full`}>
                     No roles yet.
                   </td>
                 </tr>

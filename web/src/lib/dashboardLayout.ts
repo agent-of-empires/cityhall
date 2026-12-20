@@ -1,3 +1,4 @@
+import { cloneLayout, verticalCompactor } from "react-grid-layout/core";
 import type { DashboardLayout, DashboardLayoutItem } from "./api";
 
 /// The layout shape the backend accepts. Bumped only on a breaking change; a
@@ -8,6 +9,8 @@ export const GRID_COLUMNS = 12;
 /// Below this the grid is too narrow to arrange sensibly, so editing is hidden
 /// rather than letting someone save a layout mangled by a phone viewport.
 export const EDIT_MIN_WIDTH = 768;
+/// Below this the grid's columns cannot hold a widget, so they stack instead.
+export const STACK_WIDTH = 600;
 
 export interface WidgetDefinition {
   id: string;
@@ -131,6 +134,17 @@ export function applyPositions(layout: DashboardLayout, positions: DashboardLayo
 /// The widgets to render, in layout order, skipping hidden ones.
 export function visibleWidgets(layout: DashboardLayout): WidgetDefinition[] {
   return WIDGETS.filter((w) => !layout.hidden.includes(w.id));
+}
+
+/// The visible widgets as the grid reads, row by row, for a single column. The
+/// grid moves widgets up into gaps, such as one a hidden widget leaves, so the
+/// saved positions alone do not give its order.
+export function stackedWidgets(layout: DashboardLayout): WidgetDefinition[] {
+  const visible = visibleWidgets(layout);
+  const saved = visible.map((w) => ({ ...(layout.items.find((i) => i.id === w.id) ?? w.default), i: w.id }));
+  const shown = new Map(verticalCompactor.compact(cloneLayout(saved), GRID_COLUMNS).map((item) => [item.i, item]));
+  const at = (w: WidgetDefinition) => shown.get(w.id) ?? w.default;
+  return visible.sort((a, b) => at(a).y - at(b).y || at(a).x - at(b).x);
 }
 
 export function toggleWidget(layout: DashboardLayout, id: string): DashboardLayout {

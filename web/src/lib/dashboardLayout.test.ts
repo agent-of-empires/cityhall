@@ -9,6 +9,7 @@ import {
   GRID_COLUMNS,
   LAYOUT_SCHEMA_VERSION,
   mergeLayout,
+  stackedWidgets,
   toggleWidget,
   visibleWidgets,
   WIDGETS,
@@ -186,5 +187,22 @@ describe("formatAge", () => {
     expect(formatAge("2026-08-04T11:58:30Z", now)).toBe("2m ago");
     expect(formatAge("2026-08-04T09:00:30Z", now)).toBe("3h ago");
     expect(formatAge("not a date", now)).toBe("collecting");
+  });
+});
+
+describe("stackedWidgets", () => {
+  const order = (layout: DashboardLayout) => stackedWidgets(layout).map((w) => w.id);
+
+  it("follows the arranged grid row by row and leaves hidden widgets out", () => {
+    const layout = defaultLayout();
+    const items = layout.items.map((i) => (i.id === "versions" ? { ...i, y: 0 } : { ...i, y: i.y + 4 }));
+    const arranged = { ...layout, items, hidden: ["containers"] };
+    expect(order(arranged)).toEqual(["versions", "fleet-status", "system-usage", "provisioning"]);
+    expect(arranged.items).toEqual(items);
+  });
+
+  it("follows the grid when a widget moves up into a gap", () => {
+    const layout = { ...defaultLayout(), hidden: ["system-usage", "containers"] };
+    expect(order(layout)).toEqual(["versions", "fleet-status", "provisioning"]);
   });
 });
