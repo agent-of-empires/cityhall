@@ -80,11 +80,7 @@ pub async fn get_config(
 ) -> Result<Json<WorkspaceConfigResponse>, AppError> {
     caller.require("settings.read")?;
     let environment = environments::default(&state.db).await?;
-    // Summarize best-effort: a stored document always passed validation, but a
-    // load must never fail just because the summary could not be computed.
-    let summary = parse_bundle(&environment.bundle)
-        .map(summarize)
-        .unwrap_or_default();
+    let summary = bundle_summary(&environment.bundle);
     Ok(Json(WorkspaceConfigResponse {
         bundle: environment.bundle,
         updated_at: environment.bundle_updated_at,
@@ -100,21 +96,13 @@ pub async fn update_config(
 ) -> Result<Json<WorkspaceConfigResponse>, AppError> {
     caller.require("settings.write")?;
 
-    let bundle = body.bundle.trim().to_string();
-    let summary = if bundle.is_empty() {
-        // Clearing the document is legitimate: it turns config provisioning off
-        // without having to tear down the deployment's workspaces.
-        BundleSummary::default()
-    } else {
-        summarize(validate_bundle(&bundle)?)
-    };
-
+    let bundle = checked_bundle(&body.bundle)?;
     let saved = environments::save_default_bundle(&state.db, bundle).await?;
 
     Ok(Json(WorkspaceConfigResponse {
+        summary: bundle_summary(&saved.bundle),
         bundle: saved.bundle,
         updated_at: saved.bundle_updated_at,
-        summary,
     }))
 }
 
@@ -559,6 +547,23 @@ fn validate_bundle(raw: &str) -> Result<toml::Table, AppError> {
     }
 
     Ok(table)
+}
+
+/// A submitted document as it is stored, or why it cannot be. Empty is
+/// legitimate: it turns config provisioning off without having to tear down the
+/// deployment's workspaces.
+pub fn checked_bundle(raw: &str) -> Result<String, AppError> {
+    let bundle = raw.trim();
+    if !bundle.is_empty() {
+        validate_bundle(bundle)?;
+    }
+    Ok(bundle.to_string())
+}
+
+/// Summarize a stored document, best-effort: it passed validation when it was
+/// saved, and a load must never fail because the summary could not be computed.
+pub fn bundle_summary(bundle: &str) -> BundleSummary {
+    parse_bundle(bundle).map(summarize).unwrap_or_default()
 }
 
 fn projects(table: &toml::Table) -> Vec<toml::Value> {

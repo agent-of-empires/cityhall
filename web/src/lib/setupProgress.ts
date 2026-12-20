@@ -21,8 +21,8 @@ export type SetupStep = {
 export const SETUP_STEPS: SetupStep[] = [
   { key: "password", label: "Password", route: "/change-password", required: true },
   { key: "version", label: "aoe version", route: "/settings/workspace-defaults", required: true },
-  { key: "agents", label: "Coding agents", route: "/settings/workspace-defaults", required: false },
-  { key: "projects", label: "Projects", route: "/settings/workspace-config", required: false },
+  { key: "agents", label: "Coding agents", route: "/environments/default", required: false },
+  { key: "projects", label: "Projects", route: "/environments/default", required: false },
   { key: "email", label: "Email", route: "/settings/email", required: false },
   { key: "sso", label: "Sign-in & SSO", route: "/settings/access", required: false },
   { key: "invites", label: "Invite your team", route: "/users", required: false },

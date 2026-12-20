@@ -10,7 +10,6 @@ export const SETTINGS_TABS: SettingsTab[] = [
   { slug: "signup", label: "Sign-up" },
   { slug: "email", label: "Email" },
   { slug: "workspace-defaults", label: "Workspace defaults" },
-  { slug: "workspace-config", label: "Workspace config" },
   { slug: "advanced", label: "Advanced" },
 ];
 

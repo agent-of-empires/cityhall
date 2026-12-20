@@ -8,6 +8,8 @@ import { ChangePasswordPage } from "./components/ChangePasswordPage";
 import { UsersPage } from "./components/UsersPage";
 import { RolesPage } from "./components/RolesPage";
 import { SettingsPage } from "./components/SettingsPage";
+import { EnvironmentPage } from "./components/EnvironmentPage";
+import { EnvironmentsPage } from "./components/EnvironmentsPage";
 import { SetupWizardPage } from "./components/SetupWizardPage";
 import { AccountPage } from "./components/AccountPage";
 import { ForgotPasswordPage } from "./components/ForgotPasswordPage";
@@ -136,6 +138,17 @@ export function App() {
         <Route path="/roles" element={can(me!, "roles.read") ? <RolesPage me={me!} /> : <Navigate to="/" replace />} />
         <Route path="/workspaces" element={<WorkspacesPage me={me!} />} />
         <Route path="/account" element={<AccountPage me={me!} />} />
+        <Route
+          path="/environments"
+          element={can(me!, "settings.read") ? <EnvironmentsPage me={me!} /> : <Navigate to="/" replace />}
+        />
+        {/* `default` as the id names the default environment. */}
+        <Route
+          path="/environments/:id"
+          element={can(me!, "settings.read") ? <EnvironmentPage me={me!} /> : <Navigate to="/" replace />}
+        />
+        {/* Where the default environment's document was edited before. */}
+        <Route path="/settings/workspace-config" element={<Navigate to="/environments/default" replace />} />
         <Route path="/settings" element={<Navigate to={`/settings/${DEFAULT_SETTINGS_TAB}`} replace />} />
         <Route
           path="/settings/:tab"

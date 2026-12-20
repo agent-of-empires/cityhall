@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, type AvailableAgent, type TelemetryPolicy, type WorkspaceSettings } from "../lib/api";
+import { api, ApiError, type TelemetryPolicy, type WorkspaceSettings } from "../lib/api";
 import { isOlderVersion } from "../lib/versions";
 import { Button, Card, Checkbox, ErrorText, Field, Input, Select } from "./ui";
 import { VersionField } from "./VersionField";
@@ -53,18 +53,6 @@ export function effectiveTelemetryPolicy(selected: string, override: TelemetryPo
   return isKnownTelemetryPolicy(selected) ? selected : "user_choice";
 }
 
-/// Tick or untick one agent, keeping the selection in the catalog's order.
-///
-/// Order matters because the server stores a canonical set: sending the same
-/// agents in a different order would otherwise read as a change and recreate
-/// every workspace for nothing.
-export function toggleAgent(selected: string[], catalog: AvailableAgent[], name: string, on: boolean): string[] {
-  const next = new Set(selected);
-  if (on) next.add(name);
-  else next.delete(name);
-  return catalog.filter((a) => next.has(a.name)).map((a) => a.name);
-}
-
 /// Workspace defaults (#61) and the image template (moved to the Advanced tab)
 /// are two pages sharing one settings object and one save endpoint, so each
 /// mounts its own copy of the full state and sends the whole thing back on
@@ -72,7 +60,7 @@ export function toggleAgent(selected: string[], catalog: AvailableAgent[], name:
 export function WorkspaceSettingsSection({ section }: { section: "defaults" | "advanced" }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   // Saving sends every field, so until the first read lands the form holds
-  // defaults (no image template, no agents, user_choice) that would overwrite a
+  // defaults (no image template, user_choice) that would overwrite a
   // real deployment's settings on an eager click.
   const [loaded, setLoaded] = useState(false);
 
@@ -84,8 +72,6 @@ export function WorkspaceSettingsSection({ section }: { section: "defaults" | "a
   const [telemetryPolicy, setTelemetryPolicy] = useState<string>("user_choice");
   const [telemetryOverride, setTelemetryOverride] = useState<TelemetryPolicy | null>(null);
   const [restartRunning, setRestartRunning] = useState(false);
-  const [agents, setAgents] = useState<string[]>([]);
-  const [availableAgents, setAvailableAgents] = useState<AvailableAgent[]>([]);
   const [versions, setVersions] = useState<string[]>([]);
   const [latest, setLatest] = useState<string | null>(null);
 
@@ -99,11 +85,6 @@ export function WorkspaceSettingsSection({ section }: { section: "defaults" | "a
     setIdleStopMinutes(s.idle_stop_minutes);
     setTelemetryPolicy(s.telemetry_policy);
     setTelemetryOverride(s.telemetry_policy_override);
-    // Defaulted rather than trusted: a response missing either list would
-    // otherwise throw during render and take the whole settings page down,
-    // including the sections that have nothing to do with workspaces.
-    setAgents(s.agents ?? []);
-    setAvailableAgents(s.available_agents ?? []);
   }, []);
 
   const load = useCallback(async () => {
@@ -140,7 +121,6 @@ export function WorkspaceSettingsSection({ section }: { section: "defaults" | "a
           idle_stop_minutes: idleStopMinutes,
           telemetry_policy: telemetryPolicy,
           restart_running: restartRunning,
-          agents,
         }),
       );
       setSaved(true);
@@ -235,28 +215,6 @@ export function WorkspaceSettingsSection({ section }: { section: "defaults" | "a
           <p className="text-[12.5px] leading-relaxed text-text-dim">
             Idle workspaces are stopped automatically; their data volume is kept.
           </p>
-
-          <div className="flex flex-col gap-2 border-t border-border-soft pt-4">
-            <span className="font-mono text-[10.5px] tracking-[0.12em] text-text-hint uppercase">
-              Coding agents preinstalled
-            </span>
-            <div className="flex flex-wrap gap-x-6 gap-y-2">
-              {availableAgents.map((agent) => (
-                <Checkbox
-                  key={agent.name}
-                  checked={agents.includes(agent.name)}
-                  onChange={(on) => setAgents(toggleAgent(agents, availableAgents, agent.name, on))}
-                  label={agent.label}
-                />
-              ))}
-            </div>
-            <p className="text-[12.5px] leading-relaxed text-text-hint">
-              Installed the first time a workspace starts, so a user gets one that is ready to use. Leave all of them
-              unticked and users install their own instead. A change reaches an existing workspace the next time it is
-              created, which is a restart, an idle stop, or a first launch. This is a default and not a restriction: a
-              user can still install and run any agent they like.
-            </p>
-          </div>
 
           {saveError && <ErrorText>{saveError}</ErrorText>}
           {saved && <p className="text-sm text-running">Settings saved.</p>}

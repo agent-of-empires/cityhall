@@ -7,7 +7,6 @@ import { PageBody, PageHeader } from "./AppShell";
 import { OidcSettingsSection } from "./OidcSettings";
 import { SignupSettingsSection } from "./SignupSettings";
 import { WorkspaceSettingsSection } from "./WorkspaceSettings";
-import { WorkspaceConfigSection } from "./WorkspaceConfig";
 import { Banner, Button, Card, ErrorText, Field, Input, Select, Toggle } from "./ui";
 
 /// One "label + help on the left, control on the right" settings row, matching
@@ -321,7 +320,6 @@ export function SettingsPage() {
         {tab === "signup" && <SignupSettingsSection />}
         {tab === "email" && <SmtpSettingsSection />}
         {tab === "workspace-defaults" && <WorkspaceSettingsSection section="defaults" />}
-        {tab === "workspace-config" && <WorkspaceConfigSection />}
         {tab === "advanced" && (
           <div className="flex flex-col gap-4">
             <WorkspaceSettingsSection section="advanced" />

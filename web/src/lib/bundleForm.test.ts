@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import {
   agentOptions,
+  DEFAULT_AGENT,
   FIELDS,
   parseBundle,
   readProjects,
@@ -67,7 +68,7 @@ describe("bundleForm", () => {
 
   it("prunes a section and [settings] once the last override is cleared", () => {
     let d = doc('schema_version = 1\n\n[settings.session]\ndefault_tool = "gemini"\n');
-    d = writeSetting(d, field("session", "default_tool"), undefined);
+    d = writeSetting(d, DEFAULT_AGENT, undefined);
 
     expect(d.settings).toBeUndefined();
     expect(settingsCount(d)).toBe(0);
@@ -100,7 +101,7 @@ describe("bundleForm", () => {
   });
 
   it("writes schema_version into a document that has none", () => {
-    const out = stringifyBundle(writeSetting({}, field("session", "default_tool"), "gemini"));
+    const out = stringifyBundle(writeSetting({}, DEFAULT_AGENT, "gemini"));
     expect(doc(out).schema_version).toBe(1);
   });
 

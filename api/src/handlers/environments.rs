@@ -1,0 +1,318 @@
+//! Named environments: what a person's workspace is provisioned with.
+//!
+//! `/api/settings/workspace-config` and the `agents` of
+//! `/api/settings/workspaces` edit the default environment; these edit any.
+
+use axum::extract::{Path, State};
+use axum::Json;
+use chrono::{DateTime, Utc};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
+    QueryOrder, QuerySelect, Set,
+};
+use serde::{Deserialize, Serialize};
+
+use super::workspace_config::{bundle_summary, checked_bundle};
+use crate::agents;
+use crate::auth::AuthUser;
+use crate::entities::{environment, user};
+use crate::error::AppError;
+
+const MAX_NAME_CHARS: usize = 60;
+
+#[derive(Serialize)]
+pub struct EnvironmentResponse {
+    pub id: i32,
+    pub name: String,
+    pub is_default: bool,
+    /// Number of people whose workspace uses it. For the default one this
+    /// includes everybody without a choice of their own.
+    pub people: usize,
+    pub agents: Vec<String>,
+    /// Names of the projects in `bundle`.
+    pub projects: Vec<String>,
+    pub bundle: String,
+    pub bundle_updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateEnvironmentRequest {
+    pub name: String,
+}
+
+/// Absent fields stay as they are.
+#[derive(Deserialize, Default)]
+pub struct UpdateEnvironmentRequest {
+    pub name: Option<String>,
+    pub bundle: Option<String>,
+    pub agents: Option<Vec<String>>,
+}
+
+/// The environment each person has chosen for them; `None` is the default.
+async fn assignments(db: &DatabaseConnection) -> Result<Vec<Option<i32>>, AppError> {
+    Ok(user::Entity::find()
+        .select_only()
+        .column(user::Column::EnvironmentId)
+        .into_tuple()
+        .all(db)
+        .await?)
+}
+
+fn response(env: environment::Model, assignments: &[Option<i32>]) -> EnvironmentResponse {
+    let people = assignments
+        .iter()
+        .filter(|id| id.map_or(env.is_default, |id| id == env.id))
+        .count();
+    EnvironmentResponse {
+        id: env.id,
+        name: env.name,
+        is_default: env.is_default,
+        people,
+        agents: agents::parse(&env.agents),
+        projects: bundle_summary(&env.bundle).projects,
+        bundle: env.bundle,
+        bundle_updated_at: env.bundle_updated_at,
+    }
+}
+
+async fn find(db: &DatabaseConnection, id: i32) -> Result<environment::Model, AppError> {
+    environment::Entity::find_by_id(id)
+        .one(db)
+        .await?
+        .ok_or(AppError::NotFound("environment not found"))
+}
+
+/// A trimmed name no other environment than `own_id` has.
+async fn checked_name(
+    db: &DatabaseConnection,
+    name: &str,
+    own_id: Option<i32>,
+) -> Result<String, AppError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::BadRequest("an environment needs a name"));
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(AppError::BadRequest(
+            "the name is longer than 60 characters",
+        ));
+    }
+    let taken = environment::Entity::find()
+        .filter(environment::Column::Name.eq(name))
+        .one(db)
+        .await?
+        .is_some_and(|other| Some(other.id) != own_id);
+    if taken {
+        return Err(AppError::Conflict("an environment with this name exists"));
+    }
+    Ok(name.to_string())
+}
+
+/// GET /api/environments
+pub async fn list(
+    State(db): State<DatabaseConnection>,
+    caller: AuthUser,
+) -> Result<Json<Vec<EnvironmentResponse>>, AppError> {
+    caller.require("settings.read")?;
+    let assignments = assignments(&db).await?;
+    Ok(Json(
+        environment::Entity::find()
+            .order_by_desc(environment::Column::IsDefault)
+            .order_by_asc(environment::Column::Name)
+            .all(&db)
+            .await?
+            .into_iter()
+            .map(|env| response(env, &assignments))
+            .collect(),
+    ))
+}
+
+/// POST /api/environments
+pub async fn create(
+    State(db): State<DatabaseConnection>,
+    caller: AuthUser,
+    Json(body): Json<CreateEnvironmentRequest>,
+) -> Result<Json<EnvironmentResponse>, AppError> {
+    caller.require("settings.write")?;
+    let created = environment::ActiveModel {
+        name: Set(checked_name(&db, &body.name, None).await?),
+        is_default: Set(false),
+        bundle: Set(String::new()),
+        bundle_updated_at: Set(None),
+        agents: Set(String::new()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await?;
+    Ok(Json(response(created, &[])))
+}
+
+/// PATCH /api/environments/{id}
+pub async fn update(
+    State(db): State<DatabaseConnection>,
+    caller: AuthUser,
+    Path(id): Path<i32>,
+    Json(body): Json<UpdateEnvironmentRequest>,
+) -> Result<Json<EnvironmentResponse>, AppError> {
+    caller.require("settings.write")?;
+    let env = write(&db, id, body).await?;
+    Ok(Json(response(env, &assignments(&db).await?)))
+}
+
+async fn write(
+    db: &DatabaseConnection,
+    id: i32,
+    body: UpdateEnvironmentRequest,
+) -> Result<environment::Model, AppError> {
+    let mut active = find(db, id).await?.into_active_model();
+    if let Some(name) = body.name {
+        active.name = Set(checked_name(db, &name, Some(id)).await?);
+    }
+    if let Some(bundle) = body.bundle {
+        active.bundle = Set(checked_bundle(&bundle)?);
+        active.bundle_updated_at = Set(Some(Utc::now()));
+    }
+    if let Some(requested) = body.agents {
+        active.agents = Set(agents::canonicalize(&requested)?);
+    }
+    Ok(active.update(db).await?)
+}
+
+/// DELETE /api/environments/{id}
+pub async fn delete(
+    State(db): State<DatabaseConnection>,
+    caller: AuthUser,
+    Path(id): Path<i32>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    caller.require("settings.write")?;
+    remove(&db, id).await?;
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+async fn remove(db: &DatabaseConnection, id: i32) -> Result<(), AppError> {
+    if find(db, id).await?.is_default {
+        return Err(AppError::Conflict(
+            "the default environment cannot be deleted",
+        ));
+    }
+    // No DB-level FK, so enforce referential integrity here.
+    if assignments(db).await?.contains(&Some(id)) {
+        return Err(AppError::Conflict("people still use this environment"));
+    }
+    environment::Entity::delete_by_id(id).exec(db).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::environments;
+    use crate::migration::Migrator;
+    use sea_orm::{ConnectOptions, Database};
+    use sea_orm_migration::MigratorTrait;
+
+    const BUNDLE: &str = "schema_version = 1\n[[projects]]\nname = \"web\"\nremote = \"r\"\n";
+
+    async fn setup() -> DatabaseConnection {
+        let mut opts = ConnectOptions::new("sqlite::memory:");
+        opts.max_connections(1);
+        let db = Database::connect(opts).await.unwrap();
+        Migrator::up(&db, None).await.unwrap();
+        db
+    }
+
+    async fn make_user(db: &DatabaseConnection, name: &str) -> i32 {
+        crate::service::create(db, name, None, "pw", false, None)
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// Counts are what an admin judges a change by, and the people without a
+    /// choice are the ones a plain lookup by id would miss.
+    #[tokio::test]
+    async fn people_without_a_choice_count_for_the_default() {
+        let db = setup().await;
+        let ann = make_user(&db, "ann").await;
+        make_user(&db, "ben").await;
+        environments::assign_new(&db, ann, BUNDLE, "codex").await;
+        let people = assignments(&db).await.unwrap();
+
+        let default = response(environments::default(&db).await.unwrap(), &people);
+        assert_eq!(default.people, 1);
+        let own = environments::for_user_id(&db, ann).await.unwrap();
+        let own = response(own, &people);
+        assert_eq!((own.people, own.projects), (1, vec!["web".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn a_change_leaves_the_absent_fields_alone() {
+        let db = setup().await;
+        let id = environments::default(&db).await.unwrap().id;
+        let agents = UpdateEnvironmentRequest {
+            agents: Some(vec!["opencode".into(), "claude".into()]),
+            ..Default::default()
+        };
+        write(&db, id, agents).await.unwrap();
+        let bundle = UpdateEnvironmentRequest {
+            bundle: Some(BUNDLE.into()),
+            ..Default::default()
+        };
+        let env = write(&db, id, bundle).await.unwrap();
+        assert_eq!(env.agents, "claude,opencode");
+        assert_eq!(env.name, "Default");
+        assert_eq!(env.bundle, BUNDLE.trim());
+    }
+
+    /// Nothing of a refused change is kept, not even its valid half.
+    #[tokio::test]
+    async fn an_invalid_field_refuses_the_whole_change() {
+        let db = setup().await;
+        let before = environments::default(&db).await.unwrap();
+        for bad in [
+            UpdateEnvironmentRequest {
+                name: Some("Team".into()),
+                bundle: Some("schema_version = 1\n[git]\n".into()),
+                agents: None,
+            },
+            UpdateEnvironmentRequest {
+                name: Some("Team".into()),
+                bundle: None,
+                agents: Some(vec!["nope".into()]),
+            },
+        ] {
+            assert!(write(&db, before.id, bad).await.is_err());
+        }
+        assert_eq!(environments::default(&db).await.unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn names_are_unique_and_never_empty() {
+        let db = setup().await;
+        assert!(checked_name(&db, "  ", None).await.is_err());
+        assert!(checked_name(&db, &"x".repeat(61), None).await.is_err());
+        assert!(checked_name(&db, " Default ", None).await.is_err());
+        // Saving an environment under its own name is not a conflict.
+        let id = environments::default(&db).await.unwrap().id;
+        assert_eq!(
+            checked_name(&db, " Default ", Some(id)).await.unwrap(),
+            "Default"
+        );
+    }
+
+    #[tokio::test]
+    async fn neither_the_default_nor_one_in_use_can_be_deleted() {
+        let db = setup().await;
+        let default = environments::default(&db).await.unwrap().id;
+        assert!(remove(&db, default).await.is_err());
+
+        let ann = make_user(&db, "ann").await;
+        environments::assign_new(&db, ann, "", "").await;
+        let own = environments::for_user_id(&db, ann).await.unwrap().id;
+        assert!(remove(&db, own).await.is_err());
+
+        user::Entity::delete_by_id(ann).exec(&db).await.unwrap();
+        remove(&db, own).await.unwrap();
+        assert!(find(&db, own).await.is_err());
+    }
+}
