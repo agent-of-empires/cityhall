@@ -640,7 +640,6 @@ mod tests {
             idle_stop_minutes: Set(30),
             telemetry_policy: Set(TelemetryPolicy::default().as_str().to_string()),
             updated_at: Set(Utc::now()),
-            agents: Set(String::new()),
         }
         .insert(&db)
         .await

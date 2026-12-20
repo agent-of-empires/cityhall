@@ -21,6 +21,7 @@ mod m0018_create_setup_state;
 mod m0019_add_onboarding_dismissed_to_users;
 mod m0020_add_daemon_token_to_workspaces;
 mod m0021_add_auth_method_to_sessions;
+mod m0022_create_environments;
 
 pub struct Migrator;
 
@@ -49,6 +50,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0019_add_onboarding_dismissed_to_users::Migration),
             Box::new(m0020_add_daemon_token_to_workspaces::Migration),
             Box::new(m0021_add_auth_method_to_sessions::Migration),
+            Box::new(m0022_create_environments::Migration),
         ]
     }
 }

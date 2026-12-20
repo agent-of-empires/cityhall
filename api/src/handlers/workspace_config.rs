@@ -5,9 +5,9 @@
 //! configure it: settings, project CRUD, git clone. So configuration arrives as
 //! one document the workspace fetches at boot. Four surfaces here:
 //!
-//! - **`/api/settings/workspace-config`** — the admin's copy of the document.
-//!   Stored as opaque TOML: aoe defines the settings schema, so aoe owns the
-//!   format, and CityHall never reimplements it.
+//! - **`/api/settings/workspace-config`** — the admin's copy of the document,
+//!   kept in the default environment. Stored as opaque TOML: aoe defines the
+//!   settings schema, so aoe owns the format, and CityHall never reimplements it.
 //! - **`/api/me/git-credential`** — each user's own git credential, so commits
 //!   and pushes from their workspace carry their identity rather than a shared
 //!   robot's. Stored encrypted; the token is never read back out to a client.
@@ -30,12 +30,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthUser;
 use crate::crypto;
-use crate::entities::{git_credential, git_ssh_key, user, workspace, workspace_config};
+use crate::entities::{git_credential, git_ssh_key, user, workspace};
+use crate::environments;
 use crate::error::AppError;
 use crate::git_ssh;
-
-/// The config row is a singleton, like `workspace_settings`.
-pub const CONFIG_ID: i32 = 1;
 
 /// Bundle format version this CityHall knows how to shape-check and compose.
 /// Matches aoe's `cityhall_bundle::SCHEMA_VERSION`.
@@ -81,16 +79,15 @@ pub async fn get_config(
     caller: AuthUser,
 ) -> Result<Json<WorkspaceConfigResponse>, AppError> {
     caller.require("settings.read")?;
-    let row = workspace_config::Entity::find_by_id(CONFIG_ID)
-        .one(&state.db)
-        .await?;
-    let bundle = row.as_ref().map(|r| r.bundle.clone()).unwrap_or_default();
+    let environment = environments::default(&state.db).await?;
     // Summarize best-effort: a stored document always passed validation, but a
     // load must never fail just because the summary could not be computed.
-    let summary = parse_bundle(&bundle).map(summarize).unwrap_or_default();
+    let summary = parse_bundle(&environment.bundle)
+        .map(summarize)
+        .unwrap_or_default();
     Ok(Json(WorkspaceConfigResponse {
-        bundle,
-        updated_at: row.map(|r| r.updated_at),
+        bundle: environment.bundle,
+        updated_at: environment.bundle_updated_at,
         summary,
     }))
 }
@@ -112,29 +109,11 @@ pub async fn update_config(
         summarize(validate_bundle(&bundle)?)
     };
 
-    let now = Utc::now();
-    // One statement rather than find-then-insert-or-update: two concurrent saves
-    // could otherwise both see no row and race to insert, and the loser fails on
-    // the primary key.
-    workspace_config::Entity::insert(workspace_config::ActiveModel {
-        id: Set(CONFIG_ID),
-        bundle: Set(bundle.clone()),
-        updated_at: Set(now),
-    })
-    .on_conflict(
-        OnConflict::column(workspace_config::Column::Id)
-            .update_columns([
-                workspace_config::Column::Bundle,
-                workspace_config::Column::UpdatedAt,
-            ])
-            .to_owned(),
-    )
-    .exec(&state.db)
-    .await?;
+    let saved = environments::save_default_bundle(&state.db, bundle).await?;
 
     Ok(Json(WorkspaceConfigResponse {
-        bundle,
-        updated_at: Some(now),
+        bundle: saved.bundle,
+        updated_at: saved.bundle_updated_at,
         summary,
     }))
 }
@@ -417,14 +396,12 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
-/// The stored document with `owner`'s `[git]` section spliced in.
+/// The document of `owner`'s environment with their `[git]` section spliced in.
 async fn compose(db: &DatabaseConnection, owner: &user::Model) -> Result<String, AppError> {
-    let stored = workspace_config::Entity::find_by_id(CONFIG_ID)
-        .one(db)
-        .await?
-        .map(|r| r.bundle)
-        .filter(|b| !b.trim().is_empty())
-        .unwrap_or_else(empty_bundle);
+    let mut stored = environments::for_user(db, owner).await?.bundle;
+    if stored.trim().is_empty() {
+        stored = empty_bundle();
+    }
 
     let mut table = parse_bundle(&stored)?;
     table.insert("git".to_string(), git_table(db, owner).await?);
@@ -894,6 +871,44 @@ remote = "https://github.com/agent-of-empires/cityhall.git"
                     .unwrap();
                 assert_ne!(token().await, last, "ssh key delete");
             });
+    }
+
+    /// Each person is served their own environment's document, and one without a
+    /// choice gets the default's, still with their own git identity.
+    #[tokio::test]
+    async fn each_person_is_served_their_environments_document() {
+        let mut opts = sea_orm::ConnectOptions::new("sqlite::memory:");
+        opts.max_connections(1);
+        let db = sea_orm::Database::connect(opts).await.unwrap();
+        <crate::migration::Migrator as sea_orm_migration::MigratorTrait>::up(&db, None)
+            .await
+            .unwrap();
+        let ann = make_user(&db, "ann").await;
+        let ben = make_user(&db, "ben").await;
+
+        // Nothing saved yet: the workspace still gets a document it accepts.
+        let empty = parse_bundle(&compose(&db, &ann).await.unwrap()).unwrap();
+        assert_eq!(empty["schema_version"].as_integer(), Some(SCHEMA_VERSION));
+
+        environments::save_default_bundle(&db, GOOD.to_string())
+            .await
+            .unwrap();
+        let other = GOOD.replace("\"cityhall\"", "\"website\"");
+        environments::assign_new(&db, ben.id, &other, "").await;
+        let ben = user::Entity::find_by_id(ben.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+
+        for (owner, project) in [(&ann, "cityhall"), (&ben, "website")] {
+            let served = parse_bundle(&compose(&db, owner).await.unwrap()).unwrap();
+            assert_eq!(served["projects"][0]["name"].as_str(), Some(project));
+            assert_eq!(
+                served["git"]["user_name"].as_str(),
+                Some(owner.username.as_str())
+            );
+        }
     }
 
     async fn make_user(db: &DatabaseConnection, username: &str) -> user::Model {

@@ -47,4 +47,6 @@ pub enum Users {
     EmailVerified,
     // Added by m0019.
     OnboardingDismissed,
+    // Added by m0022.
+    EnvironmentId,
 }

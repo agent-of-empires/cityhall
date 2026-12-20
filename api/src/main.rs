@@ -6,6 +6,7 @@ mod cli;
 mod crypto;
 mod db;
 mod entities;
+mod environments;
 mod error;
 mod git_ssh;
 mod handlers;
