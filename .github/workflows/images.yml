@@ -174,6 +174,11 @@ jobs:
             'python3 -m venv /tmp/plugin-worker-venv \
             && /tmp/plugin-worker-venv/bin/python3 -c "import venv" \
             && gh --version && gh auth login --help >/dev/null'
+      # Before the push, so an aoe release that breaks the first session is not
+      # published as the default workspace image.
+      - name: Check that a first session starts in Composer mode
+        if: steps.exists.outputs.skip != 'true'
+        run: deploy/aoe-image/first-session-test.sh cityhall-aoe-check
       - name: Build and push (amd64, arm64)
         id: push
         if: steps.exists.outputs.skip != 'true'

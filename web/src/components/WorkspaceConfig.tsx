@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, type WorkspaceConfig } from "../lib/api";
+import { api, ApiError, type AvailableAgent, type WorkspaceConfig } from "../lib/api";
 import {
+  agentOptions,
   FIELDS,
   parseBundle,
   readProjects,
@@ -25,8 +26,8 @@ const BLANK_BUNDLE = `schema_version = 1
 # Settings every workspace starts with. These are aoe's own setting names, so the
 # easiest way to get real ones is Settings -> CityHall in an aoe install, which
 # generates this file for you. Uncomment to use.
-# [settings.acp]
-# default_agent = "claude-code"
+# [settings.session]
+# default_tool = "claude"
 
 # Repos cloned into every workspace on its next start. Addressed by git remote,
 # not by path, because an admin's local checkout means nothing in a container.
@@ -48,6 +49,7 @@ export function WorkspaceConfigSection() {
   const [config, setConfig] = useState<WorkspaceConfig | null>(null);
   const [bundle, setBundle] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [agents, setAgents] = useState<AgentChoice>({ ticked: [], catalog: [] });
   const [view, setView] = useState<"form" | "toml">("form");
 
   const [saving, setSaving] = useState(false);
@@ -60,9 +62,14 @@ export function WorkspaceConfigSection() {
   }, []);
 
   const load = useCallback(async () => {
+    // Only fills the default agent choice, so a failure must not keep the
+    // config from loading; the choice still lists the stored value.
+    const settings = api.getWorkspaceSettings().catch(() => null);
     try {
       apply(await api.getWorkspaceConfig());
       setLoadError(null);
+      const s = await settings;
+      if (s) setAgents({ ticked: s.agents ?? [], catalog: s.available_agents ?? [] });
     } catch (e) {
       setLoadError(e instanceof ApiError ? e.message : "could not load the workspace config");
     }
@@ -194,7 +201,7 @@ export function WorkspaceConfigSection() {
               </div>
             </Card>
           ) : (
-            <BundleForm doc={doc} disabled={busy} hasComments={hasComments} onChange={editDoc} />
+            <BundleForm doc={doc} agents={agents} disabled={busy} hasComments={hasComments} onChange={editDoc} />
           )
         ) : (
           <textarea
@@ -237,13 +244,18 @@ export function WorkspaceConfigSection() {
   );
 }
 
+/// The agents workspaces arrive with, and the labels to show them under.
+type AgentChoice = { ticked: string[]; catalog: AvailableAgent[] };
+
 function BundleForm({
   doc,
+  agents,
   disabled,
   hasComments,
   onChange,
 }: {
   doc: Doc;
+  agents: AgentChoice;
   disabled: boolean;
   hasComments: boolean;
   onChange: (next: Doc) => void;
@@ -344,6 +356,7 @@ function BundleForm({
               key={`${f.section}.${f.field}`}
               field={f}
               value={readSetting(doc, f)}
+              agents={agents}
               disabled={disabled}
               last={i === FIELDS.length - 1}
               onChange={(value) => onChange(writeSetting(doc, f, value))}
@@ -362,12 +375,14 @@ function BundleForm({
 function SettingRow({
   field,
   value,
+  agents,
   disabled,
   last,
   onChange,
 }: {
   field: FormField;
   value: unknown;
+  agents: AgentChoice;
   disabled: boolean;
   last: boolean;
   onChange: (value: unknown) => void;
@@ -386,6 +401,7 @@ function SettingRow({
             <option value="false">Off</option>
           </Select>
         );
+      case "agent":
       case "select":
         return (
           <Select
@@ -394,7 +410,7 @@ function SettingRow({
             onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)}
           >
             <option value="">Use aoe default</option>
-            {field.options.map((o) => (
+            {(field.kind === "agent" ? agentOptions(agents.ticked, agents.catalog, value) : field.options).map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
               </option>
@@ -410,15 +426,6 @@ function SettingRow({
             disabled={disabled}
             placeholder="aoe default"
             onChange={(e) => onChange(e.target.value === "" ? undefined : Number(e.target.value))}
-          />
-        );
-      case "text":
-        return (
-          <Input
-            value={value === undefined ? "" : String(value)}
-            disabled={disabled}
-            placeholder={`${field.placeholder} (aoe default)`}
-            onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)}
           />
         );
     }

@@ -267,8 +267,8 @@ upload it under **Settings → Workspace config**. It looks like this:
 ```toml
 schema_version = 1
 
-[settings.acp]
-default_agent = "claude-code"
+[settings.session]
+default_tool = "claude"
 
 [[projects]]
 name = "cityhall"
@@ -391,11 +391,18 @@ Full mode has. aoe prints the exact command when a chosen agent is missing, so
 nothing here needs memorising:
 
 ```sh
-npm install -g @agentclientprotocol/claude-agent-acp@latest   # Claude
-npm install -g @agentclientprotocol/codex-acp@latest          # Codex
-npm install -g @google/gemini-cli                             # Gemini
-curl -fsSL https://opencode.ai/install | bash                 # OpenCode
+# Claude
+npm install -g @agentclientprotocol/claude-agent-acp@latest @anthropic-ai/claude-code@latest
+# Codex
+npm install -g @agentclientprotocol/codex-acp@latest @openai/codex@latest
+# Gemini
+npm install -g @google/gemini-cli
+# OpenCode
+curl -fsSL https://opencode.ai/install | bash
 ```
+
+Claude and Codex need two packages each: the adapter aoe talks to, and the agent
+itself, which aoe 1.29 and later look for on `PATH`.
 
 **That install survives a restart.** The per-user volume is the whole `$HOME`,
 so an installed agent and its login both persist across a container recreate.
@@ -421,7 +428,8 @@ anything. Progress and failures are logged inside the workspace, at
 **It adds a network dependency to a cold start.** A registry outage means the
 workspace starts without the agent it was supposed to have rather than failing
 to start. The cost is paid once per user, because the install lands on the
-persistent volume, so later starts install nothing. An operator who wants a
+persistent volume, so later starts install nothing. Claude and Codex take
+roughly 750 and 850 MB of that volume each. An operator who wants a
 fixed set with no boot-time network at all builds a derived image instead; see
 below.
 
@@ -435,13 +443,22 @@ the same as a user running the command by hand.
 default once, and does not reinstall it on every start. Unticking an agent does
 not uninstall anything either; it only stops new workspaces from getting it.
 
-To set which agent a new session picks by default, put it in the workspace config
-document (**Settings → Workspace config**):
+To set which agent a new session picks by default, choose it under **Settings →
+Workspace config**, which lists the ticked agents, or write it in the document:
 
 ```toml
-[settings.acp]
-default_agent = "claude"
+[settings.session]
+default_tool = "claude"
 ```
+
+Set it whenever Claude is not among the ticked agents: aoe 1.30 otherwise starts
+with Claude even when it is not installed. `acp.default_agent` does not change what a
+new session starts with.
+
+**Agent hooks are approved at start.** aoe asks before it writes hooks into an
+agent's own settings, and Composer mode refuses the answer, so the reference
+image runs `aoe hooks approve` in each workspace before aoe serves. A custom image
+with its own entrypoint has to do the same.
 
 **The installed set is a default, not a restriction.** aoe applies no allowlist
 to the agents a session may pick, and a Full mode shell can run whatever is on
@@ -456,7 +473,7 @@ For a fixed set with no boot-time install at all, build a derived image:
 
 ```dockerfile
 FROM ghcr.io/agent-of-empires/cityhall-aoe:v0.5.0
-RUN npm install -g @agentclientprotocol/claude-agent-acp@0.64.2
+RUN npm install -g @agentclientprotocol/claude-agent-acp@0.64.2 @anthropic-ai/claude-code@2.1.353
 ```
 
 Point the image template at it and every workspace starts with exactly that,

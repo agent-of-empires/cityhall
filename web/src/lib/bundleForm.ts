@@ -26,7 +26,7 @@ export type FormField = {
   label: string;
   description: string;
 } & (
-  | { kind: "text"; placeholder: string }
+  | { kind: "agent" }
   | { kind: "toggle" }
   | { kind: "number"; min: number }
   | { kind: "select"; options: { value: string; label: string }[] }
@@ -42,12 +42,11 @@ export type FormField = {
 /// schema, because `apply` strips those before merging.
 export const FIELDS: FormField[] = [
   {
-    section: "acp",
-    field: "default_agent",
+    section: "session",
+    field: "default_tool",
     label: "Default agent",
-    description: "Agent a session uses when none is named, e.g. claude-code, gemini, aoe-agent.",
-    kind: "text",
-    placeholder: "claude-code",
+    description: "Agent a new session starts with, from the ones ticked under Workspace defaults.",
+    kind: "agent",
   },
   {
     section: "acp",
@@ -106,6 +105,22 @@ export const FIELDS: FormField[] = [
     min: 0,
   },
 ];
+
+/// The agents the default can be chosen from: the ones workspaces arrive with.
+///
+/// A value that is not among them stays listed, so opening the form never hides
+/// or drops what a hand-written document says.
+export function agentOptions(
+  ticked: string[],
+  catalog: { name: string; label: string }[],
+  current: unknown,
+): { value: string; label: string }[] {
+  const options = catalog.filter((a) => ticked.includes(a.name)).map((a) => ({ value: a.name, label: a.label }));
+  if (typeof current === "string" && current && !ticked.includes(current)) {
+    options.push({ value: current, label: `${current} (not ticked)` });
+  }
+  return options;
+}
 
 /// One `[[projects]]` entry, cloned into every workspace on its next start.
 /// `extra` carries whatever else the entry held, so an edit here does not drop
