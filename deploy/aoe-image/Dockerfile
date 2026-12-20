@@ -298,6 +298,13 @@ fi
 mkdir -p "$APP"
 cp -rn /etc/skel/. "$HOME/"
 
+# Agree, once, to aoe writing its hooks into the agents' own settings. aoe asks
+# before the first launch of most agents, but in Composer mode it also refuses
+# the answer, so a user there could never start one. Runs before aoe serves, and
+# never stops the start: an aoe without the command just logs an error.
+aoe hooks approve </dev/null >/dev/null \
+    || echo "entrypoint: could not approve aoe's agent hooks" >&2
+
 # Install the coding agents CityHall was told this workspace should arrive with,
 # if any. Deliberately not in the foreground: CityHall gives a workspace 15
 # seconds to answer HTTP before it calls the start failed, and an `npm install
@@ -365,22 +372,35 @@ run() {
     timeout 10m sh -c "$1" </dev/null
 }
 
+installed() {
+    for binary in $1; do
+        command -v "$binary" >/dev/null 2>&1 || return 1
+    done
+}
+
 install_agent() {
+    # `claude` and `codex` need two programs: the adapter aoe talks to, and the
+    # agent itself, which aoe 1.29 and later require on PATH. Earlier images
+    # installed the adapter alone and recorded it under the agent's name, so the
+    # pair has a marker of its own and those workspaces get the missing half.
+    marker=$1
     case "$1" in
     claude)
-        binary=claude-agent-acp
-        command='npm install -g @agentclientprotocol/claude-agent-acp@latest'
+        binaries='claude-agent-acp claude'
+        marker=claude-cli
+        command='npm install -g @agentclientprotocol/claude-agent-acp@latest @anthropic-ai/claude-code@latest'
         ;;
     codex)
-        binary=codex-acp
-        command='npm install -g @agentclientprotocol/codex-acp@latest'
+        binaries='codex-acp codex'
+        marker=codex-cli
+        command='npm install -g @agentclientprotocol/codex-acp@latest @openai/codex@latest'
         ;;
     gemini)
-        binary=gemini
+        binaries=gemini
         command='npm install -g @google/gemini-cli'
         ;;
     opencode)
-        binary=opencode
+        binaries=opencode
         # Downloaded and then run, rather than piped into a shell: a pipe hides
         # whether the download itself failed, so a truncated script or an error
         # page would be executed as an installer. It is still a script fetched
@@ -397,11 +417,20 @@ install_agent() {
         ;;
     esac
 
-    if command -v "$binary" >/dev/null 2>&1; then
+    done_already "$marker" && return 0
+
+    # Installed by an earlier image and removed by the user since.
+    if [ "$marker" != "$1" ] && done_already "$1" && ! installed "${binaries%% *}"; then
+        echo "$1 was removed, leaving it that way"
+        echo "$marker" >>"$MARKERS"
+        return 0
+    fi
+
+    if installed "$binaries"; then
         # Already there, from an earlier boot, a derived image, or the user's own
         # install. Recorded so a later removal is not undone on the next start.
         echo "$1 is already installed"
-        echo "$1" >>"$MARKERS"
+        echo "$marker" >>"$MARKERS"
         return 0
     fi
 
@@ -410,18 +439,20 @@ install_agent() {
         echo "could not install $1; the workspace is running without it"
         return 0
     fi
-    if ! command -v "$binary" >/dev/null 2>&1; then
+    if ! installed "$binaries"; then
         echo "installing $1 reported success but left no $binary on PATH"
         return 0
     fi
-    echo "$1" >>"$MARKERS"
+    echo "$marker" >>"$MARKERS"
     echo "installed $1"
 }
 
 echo "--- $(date -u '+%Y-%m-%dT%H:%M:%SZ') provisioning: $CITYHALL_AGENTS"
 IFS=,
-for agent in $CITYHALL_AGENTS; do
-    done_already "$agent" || install_agent "$agent"
+set -- $CITYHALL_AGENTS
+unset IFS
+for agent in "$@"; do
+    install_agent "$agent"
 done
 SH
 

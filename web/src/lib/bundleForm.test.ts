@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  agentOptions,
   FIELDS,
   parseBundle,
   readProjects,
@@ -53,7 +54,7 @@ describe("bundleForm", () => {
     // Untouched: a whole section with no form row, and the generated-by block.
     expect((out.settings as Doc).logging).toEqual({ level: "debug" });
     expect(out.meta).toEqual({ generated_by: "aoe v1.13.2" });
-    expect(readSetting(out, field("acp", "default_agent"))).toBe("claude-code");
+    expect((out.settings as Doc).acp).toEqual({ default_agent: "claude-code" });
   });
 
   it("keeps a project key it has no row for", () => {
@@ -65,8 +66,8 @@ describe("bundleForm", () => {
   });
 
   it("prunes a section and [settings] once the last override is cleared", () => {
-    let d = doc('schema_version = 1\n\n[settings.acp]\ndefault_agent = "gemini"\n');
-    d = writeSetting(d, field("acp", "default_agent"), undefined);
+    let d = doc('schema_version = 1\n\n[settings.session]\ndefault_tool = "gemini"\n');
+    d = writeSetting(d, field("session", "default_tool"), undefined);
 
     expect(d.settings).toBeUndefined();
     expect(settingsCount(d)).toBe(0);
@@ -79,8 +80,27 @@ describe("bundleForm", () => {
     expect(settingsCount(doc(RICH))).toBe(2);
   });
 
+  it("offers the ticked agents as the default, and keeps one that is not ticked", () => {
+    const catalog = [
+      { name: "claude", label: "Claude" },
+      { name: "codex", label: "Codex" },
+      { name: "opencode", label: "OpenCode" },
+    ];
+    const ticked = [
+      { value: "claude", label: "Claude" },
+      { value: "opencode", label: "OpenCode" },
+    ];
+
+    expect(agentOptions(["opencode", "claude"], catalog, undefined)).toEqual(ticked);
+    expect(agentOptions(["opencode", "claude"], catalog, "claude")).toEqual(ticked);
+    expect(agentOptions(["opencode", "claude"], catalog, "my-agent")).toEqual([
+      ...ticked,
+      { value: "my-agent", label: "my-agent (not ticked)" },
+    ]);
+  });
+
   it("writes schema_version into a document that has none", () => {
-    const out = stringifyBundle(writeSetting({}, field("acp", "default_agent"), "gemini"));
+    const out = stringifyBundle(writeSetting({}, field("session", "default_tool"), "gemini"));
     expect(doc(out).schema_version).toBe(1);
   });
 
