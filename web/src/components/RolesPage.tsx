@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, can, type Me, type PermissionEntry, type Role } from "../lib/api";
-import { PageBody, PageHeader } from "./AppShell";
+import { PageBody, PageHeader, useReportCounts } from "./AppShell";
 import {
   Button,
   Checkbox,
@@ -21,6 +21,7 @@ import {
 
 export function RolesPage({ me }: { me: Me }) {
   const canWrite = can(me, "roles.write");
+  const reportCounts = useReportCounts();
   const [roles, setRoles] = useState<Role[]>([]);
   const [catalog, setCatalog] = useState<PermissionEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -30,12 +31,13 @@ export function RolesPage({ me }: { me: Me }) {
     try {
       const [rs, perms] = await Promise.all([api.listRoles(), api.listPermissions()]);
       setRoles(rs);
+      reportCounts({ roles: rs.length });
       setCatalog(perms);
       setError(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "could not load roles");
     }
-  }, []);
+  }, [reportCounts]);
 
   useEffect(() => {
     void load();

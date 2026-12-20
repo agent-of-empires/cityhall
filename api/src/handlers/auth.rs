@@ -165,7 +165,7 @@ pub async fn forgot_password(
                         "{}/reset-password?token={token}",
                         mailer::base_url(&headers)
                     );
-                    if let Err(e) = mailer::send_reset_link(&cfg, email, &link, false).await {
+                    if let Err(e) = mailer::send_reset_link(&cfg, email, &link).await {
                         tracing::warn!("failed to send password reset email: {e}");
                     }
                 }
@@ -182,19 +182,35 @@ pub struct ResetPasswordRequest {
     pub new_password: String,
 }
 
-/// Public endpoint. Redeems a reset/setup token and sets the new password.
+#[derive(Serialize)]
+pub struct ResetPasswordResponse {
+    /// Whether the response carries a session, so the client need not ask for
+    /// the password that was just chosen.
+    pub signed_in: bool,
+}
+
+/// Public endpoint. Redeems a reset/setup token, sets the new password, and signs
+/// the person in, unless the password alone would not let them in either.
 pub async fn reset_password(
     State(db): State<DatabaseConnection>,
+    jar: CookieJar,
     Json(body): Json<ResetPasswordRequest>,
-) -> Result<StatusCode, AppError> {
+) -> Result<(CookieJar, Json<ResetPasswordResponse>), AppError> {
     if body.new_password.len() < 8 {
         return Err(AppError::BadRequest(
             "new password must be at least 8 characters",
         ));
     }
     let user = consume_reset_token(&db, &body.token).await?;
-    service::set_password(&db, user, &body.new_password, false).await?;
-    Ok(StatusCode::OK)
+    let user = service::set_password(&db, user, &body.new_password, false).await?;
+    if !crate::auth::password_login_enabled() || !user.email_verified {
+        return Ok((jar, Json(ResetPasswordResponse { signed_in: false })));
+    }
+    let token = create_session(&db, user.id, SessionAuthMethod::Password).await?;
+    Ok((
+        jar.add(session_cookie(token)),
+        Json(ResetPasswordResponse { signed_in: true }),
+    ))
 }
 
 #[derive(Serialize)]
@@ -259,6 +275,36 @@ mod tests {
         let db = Database::connect("sqlite::memory:").await.unwrap();
         Migrator::up(&db, None).await.unwrap();
         db
+    }
+
+    /// Choosing a password signs in, except where signing in with it is refused.
+    #[tokio::test]
+    async fn a_chosen_password_signs_in_only_who_may_sign_in() {
+        for (password_login, verified, expected) in [
+            ("true", true, true),
+            ("true", false, false),
+            ("false", true, false),
+        ] {
+            let _env = PasswordLoginEnvGuard::acquire(password_login);
+            let db = setup().await;
+            let user = service::create(&db, "lee", None, "unknown", true, None)
+                .await
+                .unwrap();
+            let id = user.id;
+            let mut active: user::ActiveModel = user.into();
+            active.email_verified = Set(verified);
+            active.update(&db).await.unwrap();
+            let body = ResetPasswordRequest {
+                token: create_reset_token(&db, id, 1).await.unwrap(),
+                new_password: "chosen-password".to_string(),
+            };
+
+            let (jar, Json(response)) = reset_password(State(db), CookieJar::new(), Json(body))
+                .await
+                .unwrap();
+            assert_eq!(response.signed_in, expected);
+            assert_eq!(jar.get(SESSION_COOKIE).is_some(), expected);
+        }
     }
 
     #[tokio::test]

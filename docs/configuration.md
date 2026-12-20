@@ -229,7 +229,7 @@ establish it retroactively.
 
 ### Reset links
 
-Password-reset and account-setup emails contain a link back to CityHall. Its
+Password-reset and invite emails contain a link back to CityHall. Its
 base URL is `CITYHALL_BASE_URL` when set (e.g. `https://cityhall.example.com`),
 otherwise it is derived from the incoming request (honoring `X-Forwarded-Proto`
 behind a reverse proxy). Set `CITYHALL_BASE_URL` explicitly for deployments

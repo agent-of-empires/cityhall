@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { AuthCard } from "./AuthCard";
 import { Button, ErrorText, Field, Input } from "./ui";
 
-export function ResetPasswordPage() {
+/** Sets a password from the link in a reset mail or, with `welcome`, an invite. */
+export function ResetPasswordPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
+  const navigate = useNavigate();
   const [params] = useSearchParams();
+  const welcome = params.has("welcome");
   const token = params.get("token") ?? "";
 
   const [next, setNext] = useState("");
@@ -23,7 +26,12 @@ export function ResetPasswordPage() {
     }
     setBusy(true);
     try {
-      await api.resetPassword(token, next);
+      const { signed_in } = await api.resetPassword(token, next);
+      if (signed_in) {
+        await onAuthed();
+        navigate("/", { replace: true });
+        return;
+      }
       setDone(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "could not reset password");
@@ -34,7 +42,9 @@ export function ResetPasswordPage() {
 
   return (
     <AuthCard>
-      <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-text-bright">Set a new password</h1>
+      <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-text-bright">
+        {welcome ? "Welcome to CityHall" : "Set a new password"}
+      </h1>
       {done ? (
         <>
           <p className="text-sm text-text-dim">Your password has been set. You can now sign in.</p>
@@ -51,7 +61,12 @@ export function ResetPasswordPage() {
         </>
       ) : (
         <form onSubmit={submit} className="flex flex-col gap-3">
-          <Field label="New password">
+          {welcome && (
+            <p className="text-sm text-text-dim">
+              Choose a password. Next time you sign in with it and the username from your invite.
+            </p>
+          )}
+          <Field label={welcome ? "Password" : "New password"} help="At least 8 characters.">
             <Input
               type="password"
               value={next}
@@ -60,7 +75,7 @@ export function ResetPasswordPage() {
               autoComplete="new-password"
             />
           </Field>
-          <Field label="Confirm new password">
+          <Field label={welcome ? "Password again" : "Confirm new password"}>
             <Input
               type="password"
               value={confirm}
@@ -70,7 +85,7 @@ export function ResetPasswordPage() {
           </Field>
           {error && <ErrorText>{error}</ErrorText>}
           <Button type="submit" variant="primary" className="mt-1 w-full" disabled={busy}>
-            {busy ? "Saving..." : "Set password"}
+            {busy ? "Saving..." : welcome ? "Start" : "Set password"}
           </Button>
         </form>
       )}

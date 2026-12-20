@@ -50,9 +50,9 @@ also links straight to the settings page that owns it, if you would rather not
 use the wizard at all.
 
 Members see a smaller version of this: their workspace page carries a
-"before your first session" checklist (password, git credential, agent
-credential) and a one-time guide, both driven by real state rather than a
-tutorial flag.
+"before your first session" checklist with what is still missing (a git login, an
+agent credential) and a one-time guide. Both stay away when their environment
+already brings everything.
 
 ## Manage users without the UI
 

@@ -1,19 +1,32 @@
 import { useEffect, useState } from "react";
-import { api, ApiError, can, type Me, type Role, type User } from "../lib/api";
-import { Button, Checkbox, ErrorText, Field, Input, Modal, Select } from "./ui";
+import {
+  api,
+  ApiError,
+  can,
+  type EnvironmentChoice,
+  type ExposedEnvironment,
+  type Me,
+  type Role,
+  type User,
+} from "../lib/api";
+import { arrival } from "../lib/environments";
+import { Banner, Button, Checkbox, ErrorText, Field, Input, Modal, Select } from "./ui";
 
 type Result = { kind: "password"; value: string } | { kind: "email"; address: string };
 
 export function UserDialog({
   me,
   user,
+  environments,
   onClose,
   onSaved,
 }: {
   me: Me;
   user: User | null; // null = create mode
+  environments: EnvironmentChoice[];
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  /** With the environment they were moved out of, when its secrets need a change. */
+  onSaved: (exposed: ExposedEnvironment | null) => Promise<void>;
 }) {
   const editing = user !== null;
   const canManageRoles = can(me, "roles.read");
@@ -23,6 +36,10 @@ export function UserDialog({
   const [sendSetup, setSendSetup] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [roleId, setRoleId] = useState<number | null>(user?.role_id ?? null);
+  const assigned = environments.find((e) => (user?.environment_id ? e.id === user.environment_id : e.is_default));
+  const [chosenId, setChosenId] = useState<number | null>(null);
+  const environment = environments.find((e) => e.id === chosenId) ?? assigned;
+  const moving = editing && environment !== assigned;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
@@ -47,13 +64,14 @@ export function UserDialog({
     setBusy(true);
     try {
       if (editing) {
-        await api.updateUser(user.id, {
+        const updated = await api.updateUser(user.id, {
           username,
           email,
           ...(password ? { password } : {}),
           ...(canManageRoles && roleId !== null ? { role_id: roleId } : {}),
+          ...(moving ? { environment_id: environment?.id } : {}),
         });
-        await onSaved();
+        await onSaved(updated.change_shared_access);
         onClose();
         return;
       }
@@ -63,8 +81,9 @@ export function UserDialog({
         password: sendSetup ? undefined : password || undefined,
         sendSetupEmail: sendSetup,
         roleId: canManageRoles && roleId !== null ? roleId : undefined,
+        environmentId: environment?.id,
       });
-      await onSaved();
+      await onSaved(null);
       if (res.generated_password) {
         setResult({ kind: "password", value: res.generated_password });
       } else if (sendSetup) {
@@ -101,7 +120,7 @@ export function UserDialog({
           </div>
         ) : (
           <p className="text-sm text-text-dim">
-            A setup email was sent to <span className="text-text">{result.address}</span> with a link to set a password.
+            An invite was sent to <span className="text-text">{result.address}</span> with a link to choose a password.
           </p>
         )}
       </Modal>
@@ -118,7 +137,7 @@ export function UserDialog({
             Cancel
           </Button>
           <Button type="submit" form="user-dialog-form" variant="primary" disabled={busy}>
-            {busy ? "Saving..." : "Save"}
+            {busy ? "Saving..." : !editing && sendSetup ? "Send invite" : "Save"}
           </Button>
         </>
       }
@@ -132,9 +151,29 @@ export function UserDialog({
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder={!editing && sendSetup ? "required for setup email" : "optional"}
+            placeholder={!editing && sendSetup ? "required for the invite" : "optional"}
           />
         </Field>
+
+        {environment && (
+          <div className="space-y-2">
+            <Field label="Environment">
+              <Select value={environment.id} onChange={(e) => setChosenId(Number(e.target.value))}>
+                {environments.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {(!editing || moving) && (
+              <Banner>
+                {arrival(username.trim() || "The new person", environment)}
+                {moving && " This applies when their workspace next starts. Projects already there stay."}
+              </Banner>
+            )}
+          </div>
+        )}
 
         {canManageRoles && (
           <Field label="Role">
@@ -152,7 +191,7 @@ export function UserDialog({
           <Checkbox
             checked={sendSetup}
             onChange={setSendSetup}
-            label="Send setup email (user sets their own password)"
+            label="Send an invite by email (they choose their own password)"
           />
         )}
 

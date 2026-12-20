@@ -43,6 +43,28 @@ pub async fn create(
     must_change_password: bool,
     role_id: Option<i32>,
 ) -> Result<user::Model, AppError> {
+    create_in(
+        db,
+        username,
+        email,
+        password,
+        must_change_password,
+        role_id,
+        None,
+    )
+    .await
+}
+
+/// [`create`], with the environment the user starts in; `None` is the default.
+pub async fn create_in(
+    db: &DatabaseConnection,
+    username: &str,
+    email: Option<String>,
+    password: &str,
+    must_change_password: bool,
+    role_id: Option<i32>,
+    environment_id: Option<i32>,
+) -> Result<user::Model, AppError> {
     if username.trim().is_empty() {
         return Err(AppError::BadRequest("username is required"));
     }
@@ -59,6 +81,7 @@ pub async fn create(
         must_change_password: Set(must_change_password),
         created_at: Set(chrono::Utc::now()),
         role_id: Set(role_id),
+        environment_id: Set(environment_id),
         ..Default::default()
     }
     .insert(db)

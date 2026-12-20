@@ -601,6 +601,13 @@ pub fn bundle_summary(bundle: &str) -> BundleSummary {
     parse_bundle(bundle).map(summarize).unwrap_or_default()
 }
 
+/// The agent a stored document starts new sessions with, when it names one.
+pub fn default_agent(bundle: &str) -> Option<String> {
+    let table = parse_bundle(bundle).ok()?;
+    let agent = table.get("settings")?.get("session")?.get("default_tool")?;
+    agent.as_str().map(String::from)
+}
+
 fn projects(table: &toml::Table) -> Vec<toml::Value> {
     table
         .get("projects")

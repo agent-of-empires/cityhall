@@ -12,13 +12,16 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::workspace_config::{bundle_summary, checked_bundle};
-use crate::agents;
+use super::workspace_config::{bundle_summary, checked_bundle, default_agent};
 use crate::auth::AuthUser;
 use crate::entities::{environment, user};
 use crate::error::AppError;
+use crate::{agent_credentials, agents, shared_access};
 
 const MAX_NAME_CHARS: usize = 60;
+
+/// What aoe starts a new session with when the document names no agent.
+const AOE_DEFAULT_AGENT: &str = "claude";
 
 #[derive(Serialize)]
 pub struct EnvironmentResponse {
@@ -33,6 +36,24 @@ pub struct EnvironmentResponse {
     pub projects: Vec<String>,
     pub bundle: String,
     pub bundle_updated_at: Option<DateTime<Utc>>,
+}
+
+/// What somebody who assigns people needs to choose one: what a person will
+/// find in it, and whether they have to bring anything.
+#[derive(Serialize)]
+pub struct EnvironmentChoice {
+    pub id: i32,
+    pub name: String,
+    pub is_default: bool,
+    pub projects: Vec<String>,
+    /// Label of the agent new sessions start with.
+    pub agent: String,
+    /// Whether a workspace arrives with it.
+    pub agent_installed: bool,
+    /// Whether it has a key without the person's help; `None` for an agent
+    /// CityHall knows nothing about.
+    pub agent_has_key: Option<bool>,
+    pub has_git_login: bool,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +103,15 @@ pub async fn find(db: &DatabaseConnection, id: i32) -> Result<environment::Model
         .ok_or(AppError::NotFound("environment not found"))
 }
 
+/// Every environment, the default one first.
+async fn ordered(db: &DatabaseConnection) -> Result<Vec<environment::Model>, AppError> {
+    Ok(environment::Entity::find()
+        .order_by_desc(environment::Column::IsDefault)
+        .order_by_asc(environment::Column::Name)
+        .all(db)
+        .await?)
+}
+
 /// A trimmed name no other environment than `own_id` has.
 async fn checked_name(
     db: &DatabaseConnection,
@@ -116,15 +146,51 @@ pub async fn list(
     caller.require("settings.read")?;
     let assignments = assignments(&db).await?;
     Ok(Json(
-        environment::Entity::find()
-            .order_by_desc(environment::Column::IsDefault)
-            .order_by_asc(environment::Column::Name)
-            .all(&db)
+        ordered(&db)
             .await?
             .into_iter()
             .map(|env| response(env, &assignments))
             .collect(),
     ))
+}
+
+/// GET /api/environments/choices
+///
+/// For adding and editing people, so without the documents, which need
+/// `settings.read`. Not for `users.read`: every member has that, and projects of
+/// another environment are not theirs to see.
+pub async fn choices(
+    State(db): State<DatabaseConnection>,
+    caller: AuthUser,
+) -> Result<Json<Vec<EnvironmentChoice>>, AppError> {
+    caller.require("users.write")?;
+    // An unreadable server file stops workspaces from starting, which is shown
+    // there. It must not close the people pages as well.
+    let server = crate::workspace_env::extra().unwrap_or_default();
+    let mut out = Vec::new();
+    for env in ordered(&db).await? {
+        let agent = default_agent(&env.bundle).unwrap_or_else(|| AOE_DEFAULT_AGENT.to_string());
+        let known = agents::CATALOG.iter().find(|a| a.name == agent);
+        let shared = shared_access::agent_keys(&db, env.id).await?;
+        let has_key = server
+            .iter()
+            .map(|(name, _)| name)
+            .chain(shared.iter().map(|(name, _)| name))
+            .filter_map(|name| agent_credentials::lookup(name))
+            .any(|kind| kind.agent == agent);
+        out.push(EnvironmentChoice {
+            id: env.id,
+            is_default: env.is_default,
+            projects: bundle_summary(&env.bundle).projects,
+            // An agent outside the catalog is one the image brings along.
+            agent_installed: known.is_none() || agents::parse(&env.agents).contains(&agent),
+            agent_has_key: known.map(|_| has_key),
+            agent: known.map_or(agent, |a| a.label.to_string()),
+            has_git_login: shared_access::git_login(&db, env.id).await?.is_some(),
+            name: env.name,
+        });
+    }
+    Ok(Json(out))
 }
 
 /// POST /api/environments
@@ -262,6 +328,54 @@ mod tests {
         assert_eq!(env.agents, "claude,opencode");
         assert_eq!(env.name, "Default");
         assert_eq!(env.bundle, BUNDLE.trim());
+    }
+
+    /// The sentence an admin reads before inviting somebody is built from this.
+    #[tokio::test]
+    async fn a_choice_tells_what_a_person_will_find() {
+        let db = setup().await;
+        let mut ann = crate::service::create(&db, "ann", None, "pw", false, None)
+            .await
+            .unwrap();
+        let caller = |user: &user::Model, permission: &str| AuthUser {
+            user: user.clone(),
+            auth_method: crate::auth::SessionAuthMethod::Password,
+            perms: crate::rbac::Perms::from_role(Some(&crate::entities::role::Model {
+                id: 0,
+                name: "t".to_string(),
+                description: None,
+                permissions: crate::rbac::encode(&[permission.to_string()]),
+                is_system: false,
+                created_at: Utc::now(),
+            })),
+        };
+        let bundle =
+            |agent: &str| format!("{BUNDLE}[settings.session]\ndefault_tool = \"{agent}\"\n");
+        environments::assign_new(&db, ann.id, &bundle("codex"), "codex").await;
+        ann.id = make_user(&db, "ben").await;
+        environments::assign_new(&db, ann.id, &bundle("our-own"), "").await;
+
+        assert!(choices(State(db.clone()), caller(&ann, "users.read"))
+            .await
+            .is_err());
+        let shown = choices(State(db.clone()), caller(&ann, "users.write"))
+            .await
+            .unwrap()
+            .0;
+        let facts: Vec<_> = shown
+            .iter()
+            .map(|c| (c.agent.as_str(), c.agent_installed, c.agent_has_key))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                ("Claude", false, Some(false)),
+                ("Codex", true, Some(false)),
+                ("our-own", true, None)
+            ]
+        );
+        assert_eq!(shown[1].projects, ["web"]);
+        assert!(shown[0].is_default && !shown[1].has_git_login);
     }
 
     /// Nothing of a refused change is kept, not even its valid half.

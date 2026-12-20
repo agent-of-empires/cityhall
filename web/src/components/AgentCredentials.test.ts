@@ -8,6 +8,7 @@ const CREDENTIAL: AgentCredential = {
   value_set: false,
   usable: false,
   shared: false,
+  server: false,
 };
 
 // There is no @testing-library/react in this repo, so these cover the two

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, ApiError, can, type Me, type User } from "../lib/api";
-import { PageBody, PageHeader } from "./AppShell";
+import { api, ApiError, can, type EnvironmentChoice, type ExposedEnvironment, type Me, type User } from "../lib/api";
+import { PageBody, PageHeader, useReportCounts } from "./AppShell";
 import {
   Banner,
   Button,
@@ -21,26 +21,38 @@ import { UserDialog } from "./UserDialog";
 
 export function UsersPage({ me }: { me: Me }) {
   const canWrite = can(me, "users.write");
+  const reportCounts = useReportCounts();
   const [users, setUsers] = useState<User[]>([]);
   const [roleNames, setRoleNames] = useState<Record<number, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ user: User | null } | null>(null);
   const [filter, setFilter] = useState("");
-  // Set after deleting somebody who could read an environment's shared access.
-  const [exposed, setExposed] = useState<{ person: string; environment: { id: number; name: string } } | null>(null);
+  const [environments, setEnvironments] = useState<EnvironmentChoice[]>([]);
+  // Set after somebody left an environment whose shared access they could read.
+  const [exposed, setExposed] = useState<{ person: string; environment: ExposedEnvironment } | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setUsers(await api.listUsers());
+      const loaded = await api.listUsers();
+      setUsers(loaded);
+      reportCounts({ users: loaded.length });
       setError(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "could not load users");
     }
-  }, []);
+  }, [reportCounts]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!canWrite) return;
+    api
+      .listEnvironmentChoices()
+      .then(setEnvironments)
+      .catch(() => {});
+  }, [canWrite]);
 
   useEffect(() => {
     if (!can(me, "roles.read")) return;
@@ -117,6 +129,7 @@ export function UsersPage({ me }: { me: Me }) {
                 <th className={thClass}>Username</th>
                 <th className={thClass}>Email</th>
                 <th className={thClass}>Role</th>
+                {canWrite && <th className={thClass}>Environment</th>}
                 <th className={thClass}>Status</th>
                 <th className={`${thClass} text-right`}>Actions</th>
               </tr>
@@ -124,6 +137,9 @@ export function UsersPage({ me }: { me: Me }) {
             <tbody>
               {filtered.map((u) => {
                 const roleName = u.role_id !== null ? (roleNames[u.role_id] ?? `#${u.role_id}`) : null;
+                const environment = environments.find((e) =>
+                  u.environment_id === null ? e.is_default : e.id === u.environment_id,
+                );
                 return (
                   <tr key={u.id} className={trClass}>
                     <td className={`${tdClass} text-text-bright`}>{u.username}</td>
@@ -131,6 +147,7 @@ export function UsersPage({ me }: { me: Me }) {
                     <td className={tdClass}>
                       {roleName ? <Tag>{roleName}</Tag> : <span className="text-text-dim">-</span>}
                     </td>
+                    {canWrite && <td className={`${tdClass} text-text-dim`}>{environment?.name ?? "-"}</td>}
                     <td className={tdClass}>
                       {u.must_change_password ? (
                         <StatusText tone="waiting" glyph="◐">
@@ -169,7 +186,7 @@ export function UsersPage({ me }: { me: Me }) {
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={5} className={`${tdClass} py-8 text-center text-text-dim max-md:w-full`}>
+                  <td colSpan={canWrite ? 6 : 5} className={`${tdClass} py-8 text-center text-text-dim max-md:w-full`}>
                     {users.length === 0 ? "No users yet." : "No users match this filter."}
                   </td>
                 </tr>
@@ -179,7 +196,18 @@ export function UsersPage({ me }: { me: Me }) {
         </div>
       </PageBody>
 
-      {dialog && <UserDialog me={me} user={dialog.user} onClose={() => setDialog(null)} onSaved={load} />}
+      {dialog && (
+        <UserDialog
+          me={me}
+          user={dialog.user}
+          environments={environments}
+          onClose={() => setDialog(null)}
+          onSaved={async (left) => {
+            if (left && dialog.user) setExposed({ person: dialog.user.username, environment: left });
+            await load();
+          }}
+        />
+      )}
     </>
   );
 }

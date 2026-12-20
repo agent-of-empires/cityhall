@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { AvailableAgent, Environment, SharedAccess, StoredSecret } from "./api";
+import type { AvailableAgent, Environment, EnvironmentChoice, SharedAccess, StoredSecret } from "./api";
 import {
+  arrival,
   docForAgents,
   environmentSummary,
   nameFromRemote,
@@ -109,5 +110,43 @@ describe("shared access", () => {
     expect(suggestedKey(access([]), ["codex"])).toBe("OPENAI_API_KEY");
     expect(suggestedKey(access(["ANTHROPIC_API_KEY"]), ["claude", "gemini"])).toBe("GEMINI_API_KEY");
     expect(suggestedKey(access(["ANTHROPIC_API_KEY"]), [])).toBe("OPENAI_API_KEY");
+  });
+});
+
+describe("arrival", () => {
+  const ready: EnvironmentChoice = {
+    id: 1,
+    name: "Backend team",
+    is_default: false,
+    projects: ["api", "web", "infra"],
+    agent: "Claude",
+    agent_installed: true,
+    agent_has_key: true,
+    has_git_login: true,
+  };
+
+  it("says when nothing is left to bring", () => {
+    expect(arrival("Lee", ready)).toBe(
+      "Lee finds api, web and infra, starts with Claude, and needs no key or login of their own.",
+    );
+  });
+
+  it("names everything that is missing", () => {
+    expect(arrival("Lee", { ...ready, projects: ["api"], agent_has_key: false, has_git_login: false })).toBe(
+      "Lee finds api, starts with Claude, and needs their own key for Claude and a git login for private projects.",
+    );
+    expect(arrival("Lee", { ...ready, projects: [], agent_installed: false })).toBe(
+      "Lee finds no projects yet and has to install Claude first.",
+    );
+  });
+
+  it("claims nothing about the key of an unknown agent", () => {
+    expect(arrival("Lee", { ...ready, projects: ["api"], agent: "our-own", agent_has_key: null })).toBe(
+      "Lee finds api and starts with our-own.",
+    );
+  });
+
+  it("shortens a long list of projects", () => {
+    expect(arrival("Lee", { ...ready, projects: ["a", "b", "c", "d", "e"] })).toContain("finds a, b, c and 2 more,");
   });
 });

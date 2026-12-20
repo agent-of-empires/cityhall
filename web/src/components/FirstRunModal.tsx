@@ -4,13 +4,30 @@ import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import { Button, Modal, SectionLabel } from "./ui";
 
-const STEP_COUNT = 3;
+/** What a person still has to bring before an agent can work for them. */
+export interface Missing {
+  git: boolean;
+  agent: boolean;
+}
 
 /// A member's guided tour of their workspace, shown once until dismissed (#61
 /// design pass). Both "skip" and the final "Open workspace" persist the
 /// dismissal server side, so the tour never nags a member who has already seen
 /// it or chosen to move on.
-export function FirstRunModal({ proxyOrigin, onFinish }: { proxyOrigin: string | null; onFinish: () => void }) {
+export function FirstRunModal({
+  proxyOrigin,
+  missing,
+  onFinish,
+}: {
+  proxyOrigin: string | null;
+  missing: Missing;
+  onFinish: () => void;
+}) {
+  const steps = [
+    <HowItWorksStep key="how" />,
+    <ConnectAccountsStep key="connect" missing={missing} />,
+    ...(missing.agent ? [<TerminalLoginStep key="terminal" />] : []),
+  ];
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
 
@@ -34,13 +51,13 @@ export function FirstRunModal({ proxyOrigin, onFinish }: { proxyOrigin: string |
   }
 
   function next() {
-    if (step >= STEP_COUNT - 1) void finish(true);
+    if (step >= steps.length - 1) void finish(true);
     else setStep(step + 1);
   }
 
   return (
     <Modal
-      title={`Getting started · step ${step + 1} of ${STEP_COUNT}`}
+      title={`Getting started · step ${step + 1} of ${steps.length}`}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <Button variant="ghost" disabled={busy} onClick={() => void finish(false)}>
@@ -51,7 +68,7 @@ export function FirstRunModal({ proxyOrigin, onFinish }: { proxyOrigin: string |
               Back
             </Button>
             <Button variant="primary" disabled={busy} onClick={next} className="min-w-[104px]">
-              {step === STEP_COUNT - 1 ? "Open workspace" : "Next"}
+              {step === steps.length - 1 ? "Open workspace" : "Next"}
             </Button>
           </div>
         </div>
@@ -59,13 +76,11 @@ export function FirstRunModal({ proxyOrigin, onFinish }: { proxyOrigin: string |
     >
       <div className="space-y-4">
         <div className="flex gap-1.5">
-          {Array.from({ length: STEP_COUNT }, (_, i) => (
+          {Array.from({ length: steps.length }, (_, i) => (
             <span key={i} className={clsx("h-[3px] flex-1 rounded-full", i <= step ? "bg-accent" : "bg-border-soft")} />
           ))}
         </div>
-        {step === 0 && <HowItWorksStep />}
-        {step === 1 && <ConnectAccountsStep />}
-        {step === 2 && <TerminalLoginStep />}
+        {steps[step]}
       </div>
     </Modal>
   );
@@ -121,21 +136,25 @@ function AccountLinkCard({ title, body }: { title: string; body: string }) {
   );
 }
 
-function ConnectAccountsStep() {
+function ConnectAccountsStep({ missing }: { missing: Missing }) {
   return (
     <div className="space-y-3">
       <StepHeading
         title="Connect your accounts"
-        subcopy="Both are optional. Set them up on the Account page, then come back here whenever you like."
+        subcopy="This is optional. Set it up on the Account page, then come back here whenever you like."
       />
-      <AccountLinkCard
-        title="Git credential"
-        body="A personal access token for https:// clones, or an SSH key for git@ remotes. Commits made in your workspace are attributed to you."
-      />
-      <AccountLinkCard
-        title="Agent credential"
-        body="An API key or subscription token for the coding agent you use, so it can authenticate inside your workspace."
-      />
+      {missing.git && (
+        <AccountLinkCard
+          title="Git credential"
+          body="A personal access token for https:// clones, or an SSH key for git@ remotes. Commits made in your workspace are attributed to you."
+        />
+      )}
+      {missing.agent && (
+        <AccountLinkCard
+          title="Agent credential"
+          body="An API key or subscription token for the coding agent you use, so it can authenticate inside your workspace."
+        />
+      )}
     </div>
   );
 }

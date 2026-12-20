@@ -360,7 +360,7 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
         sendSetupEmail: smtpReady,
         roleId: inviteRoleId ?? undefined,
       });
-      const note = res.generated_password ? `temporary password: ${res.generated_password}` : "setup email sent";
+      const note = res.generated_password ? `temporary password: ${res.generated_password}` : "invite sent";
       setInviteNotes((prev) => [...prev, { username: res.username, note }]);
       setUsers((prev) => [...prev, res]);
       setInputs((prev) => (prev ? { ...prev, userCount: prev.userCount + 1 } : prev));

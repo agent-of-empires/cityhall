@@ -218,28 +218,51 @@ pub fn base_url(headers: &HeaderMap) -> String {
     format!("{scheme}://{host}")
 }
 
-/// Send a password-reset or account-setup email containing `link`.
-pub async fn send_reset_link(
-    cfg: &SmtpConfig,
-    to: &str,
-    link: &str,
-    setup: bool,
-) -> Result<(), String> {
-    let (subject, intro) = if setup {
-        (
-            "Set up your CityHall account",
-            "An account has been created for you on CityHall. Use the link below \
-             to set your password:",
-        )
-    } else {
-        (
-            "Reset your CityHall password",
-            "We received a request to reset your CityHall password. Use the link \
-             below to choose a new one:",
-        )
-    };
-    let body = format!("{intro}\n\n{link}\n\nIf you did not expect this email, you can ignore it.");
-    send(cfg, to, subject, body).await
+/// Send a password-reset email containing `link`.
+pub async fn send_reset_link(cfg: &SmtpConfig, to: &str, link: &str) -> Result<(), String> {
+    let body = format!(
+        "We received a request to reset your CityHall password. Use the link \
+         below to choose a new one:\n\n{link}\n\nIf you did not expect this \
+         email, you can ignore it."
+    );
+    send(cfg, to, "Reset your CityHall password", body).await
+}
+
+/// What an invitation tells the person it is for.
+pub struct Invite<'a> {
+    pub sender: &'a str,
+    pub username: &'a str,
+    pub environment: &'a str,
+    pub link: &'a str,
+    pub valid_hours: i64,
+}
+
+impl Invite<'_> {
+    /// Subject and body.
+    fn text(&self) -> (String, String) {
+        // Names are free text, and a line break in one could add a line that
+        // looks like ours.
+        let line = |name: &str| name.replace(char::is_control, " ");
+        let (sender, username) = (line(self.sender), line(self.username));
+        let body = format!(
+            "{sender} invited you to CityHall, where you work with coding agents \
+             in the browser.\n\n\
+             Your username: {username}\n\
+             Your environment: {}\n\n\
+             Choose a password to start. The link works once, for {} hours:\n\n\
+             {}\n\n\
+             If you did not expect this email, you can ignore it.",
+            line(self.environment),
+            self.valid_hours,
+            self.link,
+        );
+        (format!("{sender} invited you to CityHall"), body)
+    }
+}
+
+pub async fn send_invite(cfg: &SmtpConfig, to: &str, invite: &Invite<'_>) -> Result<(), String> {
+    let (subject, body) = invite.text();
+    send(cfg, to, &subject, body).await
 }
 
 /// Send a self-signup email-verification link.
@@ -249,4 +272,26 @@ pub async fn send_verification_link(cfg: &SmtpConfig, to: &str, link: &str) -> R
          account:\n\n{link}\n\nIf you did not sign up, you can ignore this email."
     );
     send(cfg, to, "Confirm your CityHall account", body).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invite_names_who_what_and_where() {
+        let invite = Invite {
+            sender: "nina",
+            username: "lee\r\nBcc: x@example.com",
+            environment: "Backend team",
+            link: "https://ch.example/reset-password?token=t&welcome=1",
+            valid_hours: 72,
+        };
+        let (subject, body) = invite.text();
+        assert_eq!(subject, "nina invited you to CityHall");
+        for part in ["nina", "Backend team", invite.link, "72 hours"] {
+            assert!(body.contains(part), "{part} is missing: {body}");
+        }
+        assert!(body.contains("Your username: lee  Bcc: x@example.com\n"));
+    }
 }
