@@ -1,6 +1,7 @@
 pub mod agent_credential;
 pub mod auth_settings;
 pub mod dashboard_layout;
+pub mod environment;
 pub mod git_credential;
 pub mod git_ssh_key;
 pub mod oidc_settings;
@@ -11,5 +12,4 @@ pub mod setup_state;
 pub mod smtp_settings;
 pub mod user;
 pub mod workspace;
-pub mod workspace_config;
 pub mod workspace_settings;

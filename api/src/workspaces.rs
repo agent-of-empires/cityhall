@@ -9,6 +9,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, Qu
 
 use crate::crypto::Secret;
 use crate::entities::{user, workspace, workspace_settings};
+use crate::environments;
 use crate::error::AppError;
 use crate::orchestrator::{
     bundle_url, render_image, telemetry_policy_override, BundleAccess, OrchestratorError,
@@ -32,7 +33,6 @@ pub async fn settings(db: &DatabaseConnection) -> Result<workspace_settings::Mod
             idle_stop_minutes: 30,
             telemetry_policy: TelemetryPolicy::default().as_str().to_string(),
             updated_at: Utc::now(),
-            agents: String::new(),
         }))
 }
 
@@ -88,7 +88,6 @@ async fn apply_seeded_version(db: &DatabaseConnection, version: String) -> Resul
         idle_stop_minutes: Set(defaults.idle_stop_minutes),
         telemetry_policy: Set(defaults.telemetry_policy),
         updated_at: Set(Utc::now()),
-        agents: Set(defaults.agents),
     }
     .insert(db)
     .await?;
@@ -388,14 +387,20 @@ pub fn build_spec(
         // Like `agent_env`, decrypted by the reconcile sites, not per request.
         daemon_token: None,
         telemetry: effective_telemetry_policy(settings),
-        // Already canonical on the way in, so it is passed through rather than
-        // re-derived: the backends compare this exact string against what a
-        // running workspace was created with.
-        agents: settings.agents.clone(),
+        // Like `agent_env`, read from the owner's environment by the reconcile
+        // sites, not per request.
+        agents: String::new(),
         // Resolved from the owner's role after a cache miss; see `resolve_mode`.
         mode: WorkspaceMode::Composer,
         apply_mode_to_running: false,
     })
+}
+
+/// The agents `user_id`'s workspace arrives with. Already canonical on the way
+/// in, so passed through rather than re-derived: the backends compare this
+/// string against what a running workspace was created with.
+async fn agents_for(db: &DatabaseConnection, user_id: i32) -> Result<String, AppError> {
+    Ok(environments::for_user_id(db, user_id).await?.agents)
 }
 
 /// The mode a permission set asks for. Full needs `workspaces.full` (admins
@@ -504,6 +509,7 @@ pub async fn ensure_started(state: &AppState, user_id: i32) -> Result<Endpoint, 
     spec.agent_env = crate::agent_credentials::materialize(&state.db, user_id)
         .await?
         .merge_operator(crate::workspace_env::extra()?);
+    spec.agents = agents_for(&state.db, user_id).await?;
     spec.mode = resolve_mode(state, user_id).await?;
     let token = Secret::new(decrypt_daemon_token(&row)?);
     spec.daemon_token = Some(token.clone());
@@ -555,6 +561,7 @@ pub async fn restart_if_running(state: &AppState, user_id: i32) -> Result<(), Ap
     spec.agent_env = crate::agent_credentials::materialize(&state.db, user_id)
         .await?
         .merge_operator(crate::workspace_env::extra()?);
+    spec.agents = agents_for(&state.db, user_id).await?;
     spec.mode = resolve_mode(state, user_id).await?;
     // An explicit restart is where a changed mode reaches a running workspace.
     spec.apply_mode_to_running = true;
@@ -779,7 +786,6 @@ mod tests {
             idle_stop_minutes: 30,
             telemetry_policy: TelemetryPolicy::default().as_str().to_string(),
             updated_at: Utc::now(),
-            agents: String::new(),
         }
     }
 
@@ -842,7 +848,6 @@ mod tests {
             idle_stop_minutes: Set(30),
             telemetry_policy: Set(TelemetryPolicy::default().as_str().to_string()),
             updated_at: Set(Utc::now()),
-            agents: Set(String::new()),
         }
         .insert(&db)
         .await
@@ -884,28 +889,6 @@ mod tests {
             "ghcr.io/agent-of-empires/cityhall-aoe:{version}"
         );
         assert_eq!(s.idle_stop_minutes, 30);
-        // No agents by default: an install that has never configured this keeps
-        // shipping a workspace the user installs their own agent into.
-        assert_eq!(s.agents, "");
-    }
-
-    /// The workspace has to be told which agents to arrive with, and it is told
-    /// through the spec, so a settings value that stopped reaching it here would
-    /// silently turn the whole feature off.
-    #[tokio::test]
-    async fn spec_carries_the_configured_agents() {
-        let _key = test_key();
-        let db = setup().await;
-        let uid = make_user(&db).await;
-        let row = get_or_create(&db, uid).await.unwrap();
-        assert_eq!(build_spec(&cfg(Some("v1.0.0")), &row).unwrap().agents, "");
-
-        let mut with_agents = cfg(Some("v1.0.0"));
-        with_agents.agents = "claude,codex".to_string();
-        assert_eq!(
-            build_spec(&with_agents, &row).unwrap().agents,
-            "claude,codex"
-        );
     }
 
     #[tokio::test]
@@ -1293,7 +1276,6 @@ mod tests {
             idle_stop_minutes: Set(30),
             telemetry_policy: Set(TelemetryPolicy::default().as_str().to_string()),
             updated_at: Set(Utc::now()),
-            agents: Set(String::new()),
         }
         .insert(&db)
         .await
@@ -1341,6 +1323,46 @@ mod tests {
                 (dev, WorkspaceMode::Full, false),
                 (pm, WorkspaceMode::Composer, false),
                 (dev, WorkspaceMode::Full, true),
+            ]
+        );
+    }
+
+    /// The workspace is told which agents to arrive with through the spec, so a
+    /// value that stopped reaching it here would silently turn the feature off.
+    /// A person with their own environment gets its agents, not the default's,
+    /// on a start and on a restart.
+    #[tokio::test]
+    async fn the_backend_gets_the_agents_of_the_owners_environment() {
+        let _key = test_key();
+        let db = setup().await;
+        let ann = user_with_perms(&db, "ann", &["workspaces.use"]).await;
+        let ben = user_with_perms(&db, "ben", &["workspaces.use"]).await;
+        environments::save_default_agents(&db, "claude,codex".to_string())
+            .await
+            .unwrap();
+        environments::assign_new(&db, ben, "schema_version = 1", "opencode").await;
+        let orch = Arc::new(Recorder {
+            running: true,
+            ..Default::default()
+        });
+        let state = state_with(db, orch.clone()).await;
+
+        for user_id in [ann, ben] {
+            ensure_started(&state, user_id).await.unwrap();
+            restart_if_running(&state, user_id).await.unwrap();
+        }
+        let specs = orch.specs.lock().unwrap().clone();
+        let seen: Vec<_> = specs
+            .iter()
+            .map(|s| (s.user_id, s.agents.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (ann, "claude,codex"),
+                (ann, "claude,codex"),
+                (ben, "opencode"),
+                (ben, "opencode"),
             ]
         );
     }

@@ -2,11 +2,12 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthUser;
 use crate::entities::{role, workspace, workspace_settings};
+use crate::environments;
 use crate::error::AppError;
 use crate::orchestrator::{
     binary_key, render_image, telemetry_policy_override, TelemetryPolicy, WorkspaceMode,
@@ -563,7 +564,7 @@ pub async fn get_settings(
         image_template: cfg.image_template,
         default_version: cfg.default_version,
         idle_stop_minutes: cfg.idle_stop_minutes,
-        agents: crate::agents::parse(&cfg.agents),
+        agents: crate::agents::parse(&environments::default(&state.db).await?.agents),
         available_agents: crate::agents::CATALOG
             .iter()
             .map(|a| AvailableAgent {
@@ -617,13 +618,11 @@ async fn write_settings(
         &body.telemetry_policy,
         existing.as_ref().map(|r| r.telemetry_policy.as_str()),
     )?;
-    let agents = match &body.agents {
-        Some(requested) => crate::agents::canonicalize(requested)?,
-        None => existing
-            .as_ref()
-            .map(|e| e.agents.clone())
-            .unwrap_or_default(),
-    };
+    let agents = body
+        .agents
+        .as_deref()
+        .map(crate::agents::canonicalize)
+        .transpose()?;
     let model = workspace_settings::ActiveModel {
         id: Set(SETTINGS_ID),
         image_template: Set(body.image_template.trim().to_string()),
@@ -631,13 +630,19 @@ async fn write_settings(
         idle_stop_minutes: Set(body.idle_stop_minutes),
         telemetry_policy: Set(telemetry_policy),
         updated_at: Set(Utc::now()),
-        agents: Set(agents),
     };
+    // The agents live in the default environment, the rest in the settings row;
+    // one save must not leave half of the form behind.
+    let txn = db.begin().await?;
     if existing.is_some() {
-        model.update(db).await?;
+        model.update(&txn).await?;
     } else {
-        model.insert(db).await?;
+        model.insert(&txn).await?;
     }
+    if let Some(agents) = agents {
+        environments::save_default_agents(&txn, agents).await?;
+    }
+    txn.commit().await?;
     Ok(())
 }
 
@@ -668,7 +673,7 @@ mod tests {
     }
 
     async fn stored_agents(db: &DatabaseConnection) -> String {
-        crate::workspaces::settings(db).await.unwrap().agents
+        environments::default(db).await.unwrap().agents
     }
 
     #[tokio::test]

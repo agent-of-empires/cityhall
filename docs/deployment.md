@@ -335,7 +335,9 @@ DATABASE_URL=postgres://cityhall:password@db:5432/cityhall
 ```
 
 - **Migrations** run automatically on every startup, so a fresh database is
-  provisioned and upgrades apply themselves. No manual migration step.
+  provisioned and upgrades apply themselves. No manual migration step. They only
+  go forward: an older CityHall refuses to start on a database a newer one has
+  migrated, so back up before an upgrade you may want to undo.
 - **Backups**: for Postgres, `pg_dump` on a schedule (or your provider's managed
   backups). For SQLite, snapshot the database file while the process is stopped,
   or use the SQLite online-backup approach.
