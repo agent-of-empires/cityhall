@@ -1,4 +1,4 @@
-import type { AvailableAgent, Environment, EnvironmentChoice, SharedAccess } from "./api";
+import type { AvailableAgent, Environment, EnvironmentChoice, SharedAccess, WorkspaceContents } from "./api";
 import { DEFAULT_AGENT, readSetting, writeSetting, type Doc } from "./bundleForm";
 
 /// The agent aoe starts a new session with when the document names none.
@@ -96,7 +96,7 @@ export function arrival(who: string, env: EnvironmentChoice): string {
   const shown =
     env.projects.length > 4 ? [...env.projects.slice(0, 3), `${env.projects.length - 3} more`] : env.projects;
   const needs = [
-    env.agent_installed && env.agent_has_key === false && `their own key for ${env.agent}`,
+    env.agent_installed && env.agent_ready === false && `their own key for ${env.agent}`,
     !env.has_git_login && "a git login for private projects",
   ].filter((n) => n !== false);
   const clauses = [
@@ -104,6 +104,11 @@ export function arrival(who: string, env: EnvironmentChoice): string {
     env.agent_installed ? `starts with ${env.agent}` : `has to install ${env.agent} first`,
   ];
   if (needs.length > 0) clauses.push(`needs ${listed(needs)}`);
-  else if (env.agent_installed && env.agent_has_key) clauses.push("needs no key or login of their own");
+  else if (env.agent_installed && env.agent_ready) clauses.push("needs no key or login of their own");
   return `${who} ${clauses.length === 3 ? `${clauses[0]}, ${clauses[1]}, and ${clauses[2]}` : listed(clauses)}.`;
+}
+
+/// What the owner of a workspace reads first about it.
+export function workLine({ projects, agent }: WorkspaceContents): string {
+  return projects.length === 0 ? `You work with ${agent}.` : `You work on ${listed(projects)} with ${agent}.`;
 }

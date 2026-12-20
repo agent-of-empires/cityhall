@@ -10,6 +10,7 @@ import {
   shortRemote,
   suggestedKey,
   toggleAgent,
+  workLine,
 } from "./environments";
 
 const CATALOG: AvailableAgent[] = [
@@ -121,7 +122,7 @@ describe("arrival", () => {
     projects: ["api", "web", "infra"],
     agent: "Claude",
     agent_installed: true,
-    agent_has_key: true,
+    agent_ready: true,
     has_git_login: true,
   };
 
@@ -132,7 +133,7 @@ describe("arrival", () => {
   });
 
   it("names everything that is missing", () => {
-    expect(arrival("Lee", { ...ready, projects: ["api"], agent_has_key: false, has_git_login: false })).toBe(
+    expect(arrival("Lee", { ...ready, projects: ["api"], agent_ready: false, has_git_login: false })).toBe(
       "Lee finds api, starts with Claude, and needs their own key for Claude and a git login for private projects.",
     );
     expect(arrival("Lee", { ...ready, projects: [], agent_installed: false })).toBe(
@@ -141,12 +142,30 @@ describe("arrival", () => {
   });
 
   it("claims nothing about the key of an unknown agent", () => {
-    expect(arrival("Lee", { ...ready, projects: ["api"], agent: "our-own", agent_has_key: null })).toBe(
+    expect(arrival("Lee", { ...ready, projects: ["api"], agent: "our-own", agent_ready: null })).toBe(
       "Lee finds api and starts with our-own.",
     );
   });
 
   it("shortens a long list of projects", () => {
     expect(arrival("Lee", { ...ready, projects: ["a", "b", "c", "d", "e"] })).toContain("finds a, b, c and 2 more,");
+  });
+});
+
+describe("workLine", () => {
+  const contents = {
+    projects: ["webshop"],
+    agent: "OpenCode",
+    agent_installed: true,
+    agent_ready: true,
+  };
+
+  it("names the projects and the agent", () => {
+    expect(workLine(contents)).toBe("You work on webshop with OpenCode.");
+    expect(workLine({ ...contents, projects: ["api", "web"] })).toBe("You work on api and web with OpenCode.");
+  });
+
+  it("claims no project when there is none", () => {
+    expect(workLine({ ...contents, projects: [] })).toBe("You work with OpenCode.");
   });
 });

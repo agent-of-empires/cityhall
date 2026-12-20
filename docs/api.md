@@ -346,15 +346,16 @@ one, without its document:
     "projects": ["cityhall"],
     "agent": "Claude",
     "agent_installed": true,
-    "agent_has_key": false,
+    "agent_ready": false,
     "has_git_login": false
   }
 ]
 ```
 
-`agent` is the one new sessions start with. `agent_has_key` is whether the server or
-the environment brings a key for it, or `null` for an agent CityHall has no key
-variable for.
+`agent` is the one new sessions start with. `agent_ready` is whether it works
+without a key of the person's own: the server or the environment brings one, or the
+agent needs none (OpenCode has free models). It is `null` for an agent CityHall does
+not know.
 
 ### `POST /api/environments`
 
@@ -704,14 +705,28 @@ keys, not on agent output.
 ### `GET /api/workspaces/me`
 
 Requires `workspaces.use`. The caller's own workspace plus the origin browsers
-use to reach the workspace proxy. `restart_pending` is as in
-`GET /api/workspaces`:
+use to reach the workspace proxy. `mode` and `restart_pending` are as in
+`GET /api/workspaces`; `running_mode` is the mode it runs in now, or `null` when
+it is not running or CityHall cannot tell. `contents` is what the person finds in it, as in
+`GET /api/environments/choices`, except that `agent_ready` counts their own keys
+too; it is `null` when it could not be read. Without `WORKSPACE_BUNDLE_ORIGIN`
+a workspace never gets its environment's document, so both then show no projects
+and the agent aoe starts with:
 
 ```json
 {
   "status": "stopped",
+  "contents": {
+    "projects": ["cityhall"],
+    "agent": "Claude",
+    "agent_installed": true,
+    "agent_ready": false
+  },
   "pinned_version": null,
   "effective_version": "v0.5.0",
+  "mode": "composer",
+  "mode_note": null,
+  "running_mode": null,
   "restart_pending": false,
   "proxy_origin": "http://127.0.0.1:3001"
 }
