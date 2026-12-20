@@ -29,8 +29,9 @@ const MAX_VALUE_LEN: usize = 8 * 1024;
 pub struct CredentialKind {
     pub env_var: &'static str,
     pub label: &'static str,
-    /// Variables of one provider are alternatives for the same login.
-    pub provider: &'static str,
+    /// The agent it signs in, by aoe's name. Variables of one agent are
+    /// alternatives for the same login.
+    pub agent: &'static str,
 }
 
 /// Every variable a user may store, and nothing else.
@@ -38,32 +39,32 @@ pub const CATALOG: &[CredentialKind] = &[
     CredentialKind {
         env_var: "ANTHROPIC_API_KEY",
         label: "Anthropic API key (Claude)",
-        provider: "anthropic",
+        agent: "claude",
     },
     CredentialKind {
         env_var: "ANTHROPIC_AUTH_TOKEN",
         label: "Anthropic auth token (Claude via a gateway)",
-        provider: "anthropic",
+        agent: "claude",
     },
     CredentialKind {
         env_var: "CLAUDE_CODE_OAUTH_TOKEN",
         label: "Claude Code OAuth token (subscription login)",
-        provider: "anthropic",
+        agent: "claude",
     },
     CredentialKind {
         env_var: "OPENAI_API_KEY",
         label: "OpenAI API key (Codex)",
-        provider: "openai",
+        agent: "codex",
     },
     CredentialKind {
         env_var: "GEMINI_API_KEY",
         label: "Gemini API key",
-        provider: "gemini",
+        agent: "gemini",
     },
     CredentialKind {
         env_var: "OPENROUTER_API_KEY",
         label: "OpenRouter API key (OpenCode)",
-        provider: "openrouter",
+        agent: "opencode",
     },
 ];
 
@@ -168,22 +169,22 @@ impl AgentEnv {
         self
     }
 
-    /// Add an environment's shared keys for the providers that have none yet.
+    /// Add an environment's shared keys for the agents that have none yet.
     ///
-    /// By provider rather than by variable: an agent given two variables picks
+    /// By agent rather than by variable: an agent given two variables picks
     /// one by its own rules, so a shared API key next to a person's own
     /// subscription token could win over it.
     pub fn with_shared(mut self, shared: Vec<(String, Secret)>) -> Self {
-        let provider = |name: &str| lookup(name).map(|kind| kind.provider);
+        let agent = |name: &str| lookup(name).map(|kind| kind.agent);
         let taken: Vec<&str> = self
             .pairs
             .iter()
-            .filter_map(|(name, _)| provider(name))
+            .filter_map(|(name, _)| agent(name))
             .collect();
         self.pairs.extend(
             shared
                 .into_iter()
-                .filter(|(name, _)| provider(name).is_some_and(|p| !taken.contains(&p))),
+                .filter(|(name, _)| agent(name).is_some_and(|a| !taken.contains(&a))),
         );
         self.pairs.sort_by(|a, b| a.0.cmp(&b.0));
         self.fingerprint = fingerprint(&self.pairs);
@@ -411,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_key_fills_only_a_provider_without_a_key() {
+    fn a_shared_key_fills_only_an_agent_without_a_key() {
         let all = shared(&[
             ("ANTHROPIC_API_KEY", "shared-claude"),
             ("OPENAI_API_KEY", "shared-openai"),

@@ -1,4 +1,4 @@
-import type { AvailableAgent, Environment, SharedAccess } from "./api";
+import type { AvailableAgent, Environment, EnvironmentChoice, SharedAccess } from "./api";
 import { DEFAULT_AGENT, readSetting, writeSetting, type Doc } from "./bundleForm";
 
 /// The agent aoe starts a new session with when the document names none.
@@ -84,4 +84,26 @@ const AGENT_KEYS: Record<string, string> = {
 export function suggestedKey(access: SharedAccess, agents: string[]): string {
   const free = access.agent_keys.filter((k) => !k.stored).map((k) => k.env_var);
   return agents.map((a) => AGENT_KEYS[a]).find((name) => free.includes(name)) ?? free[0] ?? "";
+}
+
+/// "a", "a and b", "a, b and c"
+function listed(items: string[]): string {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/// What `who` will find in the environment, and what they still have to bring.
+export function arrival(who: string, env: EnvironmentChoice): string {
+  const shown =
+    env.projects.length > 4 ? [...env.projects.slice(0, 3), `${env.projects.length - 3} more`] : env.projects;
+  const needs = [
+    env.agent_installed && env.agent_has_key === false && `their own key for ${env.agent}`,
+    !env.has_git_login && "a git login for private projects",
+  ].filter((n) => n !== false);
+  const clauses = [
+    `finds ${listed(shown) || "no projects yet"}`,
+    env.agent_installed ? `starts with ${env.agent}` : `has to install ${env.agent} first`,
+  ];
+  if (needs.length > 0) clauses.push(`needs ${listed(needs)}`);
+  else if (env.agent_installed && env.agent_has_key) clauses.push("needs no key or login of their own");
+  return `${who} ${clauses.length === 3 ? `${clauses[0]}, ${clauses[1]}, and ${clauses[2]}` : listed(clauses)}.`;
 }

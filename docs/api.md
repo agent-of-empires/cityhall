@@ -127,7 +127,9 @@ Public (no authentication).
 
 Redeems a reset or setup token and sets the new password (minimum 8
 characters), clearing `must_change_password`. The token is single-use; an
-unknown, expired, or already-used token returns `400`.
+unknown, expired, or already-used token returns `400`. Returns
+`{ "signed_in": true }` with a session cookie, or `false` without one when password
+login is disabled or the email address is not verified.
 
 ### `GET /api/auth/providers`
 
@@ -190,10 +192,11 @@ Requires `users.read`. Returns all users:
 
 ```json
 [
-  { "id": 1, "username": "admin", "email": null, "must_change_password": false, "created_at": "2026-07-07T09:20:50Z", "role_id": 1 }
+  { "id": 1, "username": "admin", "email": null, "must_change_password": false, "created_at": "2026-07-07T09:20:50Z", "role_id": 1, "environment_id": null }
 ]
 ```
 
+`environment_id` is `null` for the default [environment](workspaces.md#workspace-configuration).
 Password hashes are never included in any response.
 
 ### `POST /api/users`
@@ -201,14 +204,17 @@ Password hashes are never included in any response.
 Requires `users.write`.
 
 ```json
-{ "username": "bob", "email": "bob@example.com", "password": "...", "send_setup_email": false, "role_id": 2 }
+{ "username": "bob", "email": "bob@example.com", "password": "...", "send_setup_email": false, "role_id": 2, "environment_id": 3 }
 ```
 
-`email` may be omitted or `null`. `password`, `send_setup_email`, and `role_id`
-are optional; `role_id` defaults to the `member` role. Behavior:
+`email` may be omitted or `null`. `password`, `send_setup_email`, `role_id`, and
+`environment_id` are optional; `role_id` defaults to the `member` role and
+`environment_id` to the default environment. An unknown one returns `400`.
+Behavior:
 
-- `send_setup_email: true` emails the user a setup link (requires an email and
-  configured SMTP, else `400`); the user sets their own password.
+- `send_setup_email: true` emails the user an invite with a setup link, naming the
+  sender, the username and the environment (requires an email and configured SMTP,
+  else `400`); the user sets their own password.
 - `password` given: used as-is.
 - `password` omitted or empty: a password is generated and the user must change
   it on first login.
@@ -232,11 +238,13 @@ Returns a single user, or `404` if not found.
 Requires `users.write`. Partial update; every field is optional:
 
 ```json
-{ "username": "bob2", "email": "new@example.com", "password": "...", "role_id": 3 }
+{ "username": "bob2", "email": "new@example.com", "password": "...", "role_id": 3, "environment_id": 3 }
 ```
 
-Renaming to an existing username returns `409`; an unknown `role_id` returns
-`400`. Returns the updated user.
+Renaming to an existing username returns `409`; an unknown `role_id` or
+`environment_id` returns `400`. Returns the updated user plus
+`change_shared_access`, as in `DELETE`, when they were moved to another
+environment. The move applies when their workspace next starts.
 
 ### `DELETE /api/users/{id}`
 
@@ -323,6 +331,30 @@ config document.
   }
 ]
 ```
+
+### `GET /api/environments/choices`
+
+Requires `users.write`. What a person will find in each environment, for choosing
+one, without its document:
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Default",
+    "is_default": true,
+    "projects": ["cityhall"],
+    "agent": "Claude",
+    "agent_installed": true,
+    "agent_has_key": false,
+    "has_git_login": false
+  }
+]
+```
+
+`agent` is the one new sessions start with. `agent_has_key` is whether the server or
+the environment brings a key for it, or `null` for an agent CityHall has no key
+variable for.
 
 ### `POST /api/environments`
 
@@ -790,14 +822,16 @@ returned.
       "label": "Anthropic API key (Claude)",
       "value_set": true,
       "usable": true,
-      "shared": false
+      "shared": false,
+      "server": false
     },
     {
       "env_var": "OPENAI_API_KEY",
       "label": "OpenAI API key (Codex)",
       "value_set": false,
       "usable": false,
-      "shared": true
+      "shared": true,
+      "server": false
     }
   ]
 }
@@ -809,7 +843,8 @@ means either a `CITYHALL_SECRET_KEY` change without a
 [rotation](configuration.md#rotating-the-key), or a value that does not belong to
 this row. `secret_key_available` false means nothing can be stored at all.
 `shared` is whether the user's environment shares a value for the variable, which
-is used while they have none of their own for that provider.
+is used while they have none of their own for that agent. `server` is whether
+`WORKSPACE_ENV_FILE` sets it, which wins over both.
 
 ### `PUT /api/me/agent-credentials/{env_var}`
 

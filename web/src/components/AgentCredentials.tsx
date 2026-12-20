@@ -132,7 +132,12 @@ function CredentialRow({
       {credential.value_set && !credential.usable && (
         <ErrorText>Stored value cannot be read, it must be re-entered.</ErrorText>
       )}
-      {credential.shared && !credential.value_set && (
+      {credential.server && (
+        <p className="text-[13px] text-text-dim">
+          Set by the server for every workspace. It wins over one entered here.
+        </p>
+      )}
+      {credential.shared && !credential.server && !credential.value_set && (
         <p className="text-[13px] text-text-dim">Shared by the environment. One entered here replaces it.</p>
       )}
 

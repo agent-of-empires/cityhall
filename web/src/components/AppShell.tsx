@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { Boxes, ExternalLink, Layers, LayoutDashboard, LogOut, Menu, Settings, Shield, Users, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useOutletContext } from "react-router-dom";
 import { api, can, type Me } from "../lib/api";
 import { SETTINGS_TABS } from "../lib/settingsTabs";
 import { backdropClass, IconButton, SectionLabel, useModalFocus } from "./ui";
@@ -18,24 +18,34 @@ type NavItem = {
 
 type NavGroup = { label?: string; items: NavItem[] };
 
-function useNavGroups(me: Me): NavGroup[] {
-  const [counts, setCounts] = useState<{ users?: number; roles?: number }>({});
+type NavCounts = { users?: number; roles?: number };
+type ReportCounts = (counts: NavCounts) => void;
+
+/** For a page that lists what the menu counts: hands it the number it just
+ *  loaded, so the two agree after an addition or a deletion. */
+export function useReportCounts(): ReportCounts {
+  return useOutletContext<ReportCounts>();
+}
+
+function useNavGroups(me: Me): { groups: NavGroup[]; reportCounts: ReportCounts } {
+  const [counts, setCounts] = useState<NavCounts>({});
+  const reportCounts = useCallback<ReportCounts>((next) => setCounts((c) => ({ ...c, ...next })), []);
 
   // Counts are decoration, so a failed fetch just leaves the badge off.
   useEffect(() => {
     if (can(me, "users.read")) {
       api
         .listUsers()
-        .then((users) => setCounts((c) => ({ ...c, users: users.length })))
+        .then((users) => reportCounts({ users: users.length }))
         .catch(() => {});
     }
     if (can(me, "roles.read")) {
       api
         .listRoles()
-        .then((roles) => setCounts((c) => ({ ...c, roles: roles.length })))
+        .then((roles) => reportCounts({ roles: roles.length }))
         .catch(() => {});
     }
-  }, [me]);
+  }, [me, reportCounts]);
 
   const groups: NavGroup[] = [];
 
@@ -74,7 +84,7 @@ function useNavGroups(me: Me): NavGroup[] {
     });
   }
 
-  return groups;
+  return { groups, reportCounts };
 }
 
 /** One row of the menu; a tap target on a phone. */
@@ -130,7 +140,7 @@ function PhoneMenu({ onClose, children }: { onClose: () => void; children: React
 }
 
 export function AppShell({ me, onLogout }: { me: Me; onLogout: () => Promise<void> }) {
-  const groups = useNavGroups(me);
+  const { groups, reportCounts } = useNavGroups(me);
   const { pathname, key } = useLocation();
   // Open for the page it was opened on, so going anywhere closes it.
   const [menuOpenAt, setMenuOpenAt] = useState<string | null>(null);
@@ -235,7 +245,7 @@ export function AppShell({ me, onLogout }: { me: Me; onLogout: () => Promise<voi
       {menuOpen && <PhoneMenu onClose={closeMenu}>{menu}</PhoneMenu>}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <Outlet />
+        <Outlet context={reportCounts} />
       </div>
     </div>
   );

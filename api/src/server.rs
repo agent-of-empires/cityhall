@@ -102,6 +102,7 @@ pub fn api_router(state: AppState) -> Router {
             "/environments",
             get(environments::list).post(environments::create),
         )
+        .route("/environments/choices", get(environments::choices))
         .route(
             "/environments/{id}",
             patch(environments::update).delete(environments::delete),

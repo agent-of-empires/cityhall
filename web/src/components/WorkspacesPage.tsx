@@ -7,7 +7,7 @@ import { isOlderVersion } from "../lib/versions";
 import { activityText, EMPTY_FEED, type ActivityFeed } from "../lib/workspaceActivity";
 import { PageBody, PageHeader } from "./AppShell";
 import { AgentCredentialsEditor } from "./AgentCredentials";
-import { FirstRunModal } from "./FirstRunModal";
+import { FirstRunModal, type Missing } from "./FirstRunModal";
 import {
   Banner,
   Button,
@@ -632,8 +632,8 @@ function MemberWorkspace({ me }: { me: Me }) {
   const [proxyOrigin, setProxyOrigin] = useState<string | null>(null);
   const [mode, setMode] = useState<string | null>(null);
   const [restartPending, setRestartPending] = useState(false);
-  const [gitDone, setGitDone] = useState(false);
-  const [agentDone, setAgentDone] = useState(false);
+  // null until known, so nothing is asked for that is already there.
+  const [missing, setMissing] = useState<Missing | null>(null);
   const [firstRunOpen, setFirstRunOpen] = useState(false);
 
   useEffect(() => {
@@ -652,20 +652,19 @@ function MemberWorkspace({ me }: { me: Me }) {
       ([gitRes, sshRes, agentRes]) => {
         const gitOk = gitRes.status === "fulfilled" && (gitRes.value.token_set || gitRes.value.shared_host !== null);
         const sshOk = sshRes.status === "fulfilled" && sshRes.value.key_set;
-        setGitDone(gitOk || sshOk);
-        setAgentDone(
-          agentRes.status === "fulfilled" && agentRes.value.credentials.some((c) => c.value_set || c.shared),
-        );
+        const agentOk =
+          agentRes.status === "fulfilled" &&
+          agentRes.value.credentials.some((c) => c.value_set || c.shared || c.server);
+        setMissing({ git: !gitOk && !sshOk, agent: !agentOk });
       },
     );
   }, []);
 
-  const passwordDone = !me.must_change_password;
-  const doneCount = [passwordDone, gitDone, agentDone].filter(Boolean).length;
+  const somethingMissing = missing !== null && (missing.git || missing.agent);
 
   useEffect(() => {
-    if (!me.onboarding_dismissed && !onboardingDismissedInSession.has(me.id)) setFirstRunOpen(true);
-  }, [me.id, me.onboarding_dismissed]);
+    if (somethingMissing && !me.onboarding_dismissed && !onboardingDismissedInSession.has(me.id)) setFirstRunOpen(true);
+  }, [somethingMissing, me.id, me.onboarding_dismissed]);
 
   function openWorkspace() {
     if (proxyOrigin) window.open(`${proxyOrigin}/?cityhall_ws_exit=1`, "_blank", "noopener");
@@ -724,28 +723,29 @@ function MemberWorkspace({ me }: { me: Me }) {
             <InfoCard eyebrow="YOU COME BACK" body="It resumes where you left it. An open session is never cut off." />
           </div>
 
-          <div className={tableCardClass}>
-            <div className="flex items-center justify-between border-b border-border-soft px-[17px] py-[13px]">
-              <SectionLabel>Before your first session · {doneCount} of 3</SectionLabel>
-              <Button variant="text" onClick={() => setFirstRunOpen(true)}>
-                Walk me through it
-              </Button>
+          {somethingMissing && (
+            <div className={tableCardClass}>
+              <div className="flex items-center justify-between px-[17px] py-[13px]">
+                <SectionLabel>Before your first session</SectionLabel>
+                <Button variant="text" onClick={() => setFirstRunOpen(true)}>
+                  Walk me through it
+                </Button>
+              </div>
+              {missing.git && (
+                <ChecklistRow>
+                  Connect git for private projects, with a token, or an SSH key for{" "}
+                  <code className="font-mono text-xs">git@</code> remotes
+                </ChecklistRow>
+              )}
+              {missing.agent && <ChecklistRow>Give your agent a credential</ChecklistRow>}
             </div>
-            <ChecklistRow done={passwordDone} label="Password set" />
-            <ChecklistRow
-              done={gitDone}
-              label={
-                <>
-                  Connect git, a token or an SSH key for <code className="font-mono text-xs">git@</code> remotes
-                </>
-              }
-            />
-            <ChecklistRow done={agentDone} label="Give your agent a credential" last />
-          </div>
+          )}
         </div>
       </PageBody>
 
-      {firstRunOpen && <FirstRunModal proxyOrigin={proxyOrigin} onFinish={closeFirstRun} />}
+      {firstRunOpen && missing && (
+        <FirstRunModal proxyOrigin={proxyOrigin} missing={missing} onFinish={closeFirstRun} />
+      )}
     </>
   );
 }
@@ -759,19 +759,15 @@ function InfoCard({ eyebrow, body }: { eyebrow: string; body: string }) {
   );
 }
 
-function ChecklistRow({ done, label, last }: { done: boolean; label: ReactNode; last?: boolean }) {
-  const row = (
-    <div
-      className={clsx(
-        "flex items-center gap-2.5 px-[17px] py-3 max-md:min-h-11",
-        !last && "border-b border-border-soft",
-        !done && "cursor-pointer transition-colors hover:bg-surface-hover",
-      )}
+function ChecklistRow({ children }: { children: ReactNode }) {
+  return (
+    <Link
+      to="/account"
+      className="flex items-center gap-2.5 border-t border-border-soft px-[17px] py-3 transition-colors hover:bg-surface-hover max-md:min-h-11"
     >
-      <span className={clsx("font-mono text-xs", done ? "text-running" : "text-waiting")}>{done ? "✓" : "○"}</span>
-      <span className={clsx("text-[13.5px]", done ? "text-text-dim" : "text-text")}>{label}</span>
-      {!done && <span className="ml-auto font-mono text-[11.5px] text-link">Set up →</span>}
-    </div>
+      <span className="font-mono text-xs text-waiting">○</span>
+      <span className="text-[13.5px] text-text">{children}</span>
+      <span className="ml-auto shrink-0 font-mono text-[11.5px] text-link">Set up →</span>
+    </Link>
   );
-  return done ? row : <Link to="/account">{row}</Link>;
 }

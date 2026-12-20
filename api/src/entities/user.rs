@@ -23,8 +23,7 @@ pub struct Model {
     /// Whether this user has dismissed the one-time onboarding UI.
     pub onboarding_dismissed: bool,
     /// The environment this user's workspace is provisioned with; `None` means
-    /// the default one. Kept out of API responses until clients can act on it.
-    #[serde(skip_serializing)]
+    /// the default one.
     pub environment_id: Option<i32>,
 }
 

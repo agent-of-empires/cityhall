@@ -48,6 +48,9 @@ pub struct AgentCredentialItem {
     /// Whether this user's environment shares a value for this variable, which is
     /// used while they have none of their own for the same provider.
     pub shared: bool,
+    /// Whether the server sets this variable for every workspace, which wins
+    /// over anything stored here.
+    pub server: bool,
 }
 
 #[derive(Deserialize)]
@@ -187,6 +190,9 @@ async fn build_response(
     let environment = environments::for_user_id(db, user_id).await?;
     let shared = shared_access::agent_keys(db, environment.id).await?;
 
+    // Unreadable is reported where it matters, when a workspace starts.
+    let server = crate::workspace_env::extra().unwrap_or_default();
+
     let credentials = CATALOG
         .iter()
         .map(|kind| {
@@ -195,6 +201,7 @@ async fn build_response(
                 env_var: kind.env_var,
                 label: kind.label,
                 value_set: row.is_some(),
+                server: server.iter().any(|(name, _)| name == kind.env_var),
                 shared: shared.iter().any(|(name, _)| name == kind.env_var),
                 usable: row.is_some_and(|r| {
                     agent_credentials::usable(

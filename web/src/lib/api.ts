@@ -4,6 +4,14 @@ export interface User {
   email: string | null;
   must_change_password: boolean;
   role_id: number | null;
+  /// null = the default environment
+  environment_id: number | null;
+}
+
+/// An environment whose shared access somebody could read who has left it.
+export interface ExposedEnvironment {
+  id: number;
+  name: string;
 }
 
 export interface Me {
@@ -44,6 +52,7 @@ export interface CreateUserInput {
   password?: string;
   sendSetupEmail?: boolean;
   roleId?: number;
+  environmentId?: number;
 }
 
 export interface CreateUserResponse extends User {
@@ -300,6 +309,20 @@ export interface Environment {
   bundle_updated_at: string | null;
 }
 
+/// What somebody who assigns people sees of an environment.
+export interface EnvironmentChoice {
+  id: number;
+  name: string;
+  is_default: boolean;
+  projects: string[];
+  /// Label of the agent new sessions start with.
+  agent: string;
+  agent_installed: boolean;
+  /// Without the person's help; null for an agent CityHall knows nothing about.
+  agent_has_key: boolean | null;
+  has_git_login: boolean;
+}
+
 /// What is known about a stored shared secret without showing it.
 export interface StoredSecret {
   /// False when the value no longer decrypts.
@@ -377,6 +400,8 @@ export interface AgentCredential {
   usable: boolean;
   /// The environment shares one for this variable.
   shared: boolean;
+  /// The server sets this variable for every workspace.
+  server: boolean;
 }
 
 export interface AgentCredentials {
@@ -440,7 +465,7 @@ export const api = {
       body: JSON.stringify({ email }),
     }),
   resetPassword: (token: string, new_password: string) =>
-    request<void>("/auth/reset-password", {
+    request<{ signed_in: boolean }>("/auth/reset-password", {
       method: "POST",
       body: JSON.stringify({ token, new_password }),
     }),
@@ -454,16 +479,19 @@ export const api = {
         password: input.password,
         send_setup_email: input.sendSetupEmail ?? false,
         role_id: input.roleId,
+        environment_id: input.environmentId,
       }),
     }),
-  updateUser: (id: number, patch: { username?: string; email?: string; password?: string; role_id?: number }) =>
-    request<User>(`/users/${id}`, {
+  updateUser: (
+    id: number,
+    patch: { username?: string; email?: string; password?: string; role_id?: number; environment_id?: number },
+  ) =>
+    request<User & { change_shared_access: ExposedEnvironment | null }>(`/users/${id}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
   deleteUser: (id: number) =>
-    // The environment whose shared access the person could read, if any.
-    request<{ deleted: boolean; change_shared_access: { id: number; name: string } | null }>(`/users/${id}`, {
+    request<{ deleted: boolean; change_shared_access: ExposedEnvironment | null }>(`/users/${id}`, {
       method: "DELETE",
     }),
   listRoles: () => request<Role[]>("/roles"),
@@ -550,6 +578,7 @@ export const api = {
       body: JSON.stringify({ bundle }),
     }),
   listEnvironments: () => request<Environment[]>("/environments"),
+  listEnvironmentChoices: () => request<EnvironmentChoice[]>("/environments/choices"),
   createEnvironment: (name: string) =>
     request<Environment>("/environments", { method: "POST", body: JSON.stringify({ name }) }),
   updateEnvironment: (id: number, patch: EnvironmentUpdate) =>

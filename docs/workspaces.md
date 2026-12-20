@@ -262,7 +262,12 @@ workspace should have.
 
 Each document belongs to an **environment**, a named set that also holds the
 coding agents to install. An admin manages them on the **Environments** page.
-Every install has one called Default, which everyone uses.
+Every install has one called Default.
+
+Each person has one environment, chosen when they are added or later under
+**Users → edit**. Without a choice, and for self sign-up and single sign-on, it is
+Default. A change applies when their workspace next starts; projects already there
+stay.
 
 Produce one from a configured aoe install (`aoe cityhall export --out
 cityhall.toml`, or its dashboard under **Settings → CityHall**) and paste or
@@ -396,8 +401,9 @@ and records who saved each one. It cannot limit what is done with them, so:
 - set a spending limit on a shared key at its provider,
 - use an account made for this as the git login, with access to these projects
   only,
-- change both when someone leaves. After a person with a workspace is deleted,
-  the environment's page asks for it until a new secret is saved.
+- change both when someone leaves. After a person with a workspace is deleted
+  or moved to another environment, the environment's page asks for it until a new
+  secret is saved.
 
 Which credential a workspace gets, the first that exists:
 
