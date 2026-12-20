@@ -245,6 +245,17 @@ export interface MyWorkspace {
   /** Running in a different mode than `mode`; applies on restart. */
   restart_pending: boolean;
   proxy_origin: string;
+  /** null when the server could not read it. */
+  contents: WorkspaceContents | null;
+}
+
+export interface WorkspaceContents {
+  projects: string[];
+  /** Label of the agent new sessions start with. */
+  agent: string;
+  agent_installed: boolean;
+  /** Whether it works without another key from the person; null when unknown. */
+  agent_ready: boolean | null;
 }
 
 /// Who decides whether a workspace sends aoe telemetry. The three values this
@@ -319,7 +330,7 @@ export interface EnvironmentChoice {
   agent: string;
   agent_installed: boolean;
   /// Without the person's help; null for an agent CityHall knows nothing about.
-  agent_has_key: boolean | null;
+  agent_ready: boolean | null;
   has_git_login: boolean;
 }
 

@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use super::workspace_config::{bundle_summary, checked_bundle, default_agent};
 use crate::auth::AuthUser;
-use crate::entities::{environment, user};
+use crate::entities::{agent_credential, environment, user};
 use crate::error::AppError;
-use crate::{agent_credentials, agents, shared_access};
+use crate::{agent_credentials, agents, environments, shared_access};
 
 const MAX_NAME_CHARS: usize = 60;
 
@@ -46,14 +46,31 @@ pub struct EnvironmentChoice {
     pub name: String,
     pub is_default: bool,
     pub projects: Vec<String>,
-    /// Label of the agent new sessions start with.
-    pub agent: String,
-    /// Whether a workspace arrives with it.
-    pub agent_installed: bool,
-    /// Whether it has a key without the person's help; `None` for an agent
-    /// CityHall knows nothing about.
-    pub agent_has_key: Option<bool>,
+    #[serde(flatten)]
+    pub agent: StartAgent,
     pub has_git_login: bool,
+}
+
+/// The agent new sessions start with.
+#[derive(Serialize)]
+pub struct StartAgent {
+    #[serde(rename = "agent")]
+    pub label: String,
+    /// Whether a workspace arrives with it.
+    #[serde(rename = "agent_installed")]
+    pub installed: bool,
+    /// Whether it works without (another) key from the person; `None` for an
+    /// agent CityHall knows nothing about.
+    #[serde(rename = "agent_ready")]
+    pub ready: Option<bool>,
+}
+
+/// What a person finds in their own workspace.
+#[derive(Serialize)]
+pub struct WorkspaceContents {
+    pub projects: Vec<String>,
+    #[serde(flatten)]
+    pub agent: StartAgent,
 }
 
 #[derive(Deserialize)]
@@ -169,28 +186,64 @@ pub async fn choices(
     let server = crate::workspace_env::extra().unwrap_or_default();
     let mut out = Vec::new();
     for env in ordered(&db).await? {
-        let agent = default_agent(&env.bundle).unwrap_or_else(|| AOE_DEFAULT_AGENT.to_string());
-        let known = agents::CATALOG.iter().find(|a| a.name == agent);
         let shared = shared_access::agent_keys(&db, env.id).await?;
-        let has_key = server
+        let keys = server
             .iter()
-            .map(|(name, _)| name)
-            .chain(shared.iter().map(|(name, _)| name))
-            .filter_map(|name| agent_credentials::lookup(name))
-            .any(|kind| kind.agent == agent);
+            .map(|(name, _)| name.as_str())
+            .chain(shared.iter().map(|(name, _)| name.as_str()));
         out.push(EnvironmentChoice {
             id: env.id,
             is_default: env.is_default,
             projects: bundle_summary(&env.bundle).projects,
-            // An agent outside the catalog is one the image brings along.
-            agent_installed: known.is_none() || agents::parse(&env.agents).contains(&agent),
-            agent_has_key: known.map(|_| has_key),
-            agent: known.map_or(agent, |a| a.label.to_string()),
+            agent: start_agent(&env, keys),
             has_git_login: shared_access::git_login(&db, env.id).await?.is_some(),
             name: env.name,
         });
     }
     Ok(Json(out))
+}
+
+/// The agent `env` starts new sessions with, given the variables that bring a key.
+fn start_agent<'a>(
+    env: &environment::Model,
+    mut keys: impl Iterator<Item = &'a str>,
+) -> StartAgent {
+    let agent = default_agent(&env.bundle).unwrap_or_else(|| AOE_DEFAULT_AGENT.to_string());
+    let known = agents::CATALOG.iter().find(|a| a.name == agent);
+    StartAgent {
+        // An agent outside the catalog is one the image brings along.
+        installed: known.is_none() || agents::parse(&env.agents).contains(&agent),
+        ready: known.map(|a| {
+            a.works_without_key
+                || keys.any(|name| {
+                    agent_credentials::lookup(name).is_some_and(|kind| kind.agent == agent)
+                })
+        }),
+        label: known.map_or(agent, |a| a.label.to_string()),
+    }
+}
+
+/// What `user` finds in their own workspace.
+pub async fn contents(
+    db: &DatabaseConnection,
+    user: &user::Model,
+) -> Result<WorkspaceContents, AppError> {
+    let env = environments::for_user(db, user).await?;
+    let server = crate::workspace_env::extra().unwrap_or_default();
+    let shared = shared_access::agent_keys(db, env.id).await?;
+    let own = agent_credential::Entity::find()
+        .filter(agent_credential::Column::UserId.eq(user.id))
+        .all(db)
+        .await?;
+    let keys = server
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .chain(shared.iter().map(|(name, _)| name.as_str()))
+        .chain(own.iter().map(|row| row.env_var.as_str()));
+    Ok(WorkspaceContents {
+        projects: bundle_summary(&env.bundle).projects,
+        agent: start_agent(&env, keys),
+    })
 }
 
 /// POST /api/environments
@@ -364,7 +417,7 @@ mod tests {
             .0;
         let facts: Vec<_> = shown
             .iter()
-            .map(|c| (c.agent.as_str(), c.agent_installed, c.agent_has_key))
+            .map(|c| (c.agent.label.as_str(), c.agent.installed, c.agent.ready))
             .collect();
         assert_eq!(
             facts,
@@ -376,6 +429,63 @@ mod tests {
         );
         assert_eq!(shown[1].projects, ["web"]);
         assert!(shown[0].is_default && !shown[1].has_git_login);
+    }
+
+    /// A key counts only for the agent it signs in, and OpenCode needs none.
+    #[tokio::test]
+    async fn a_person_is_asked_for_a_key_only_when_the_agent_needs_one() {
+        let db = setup().await;
+        let id = make_user(&db, "ann").await;
+        let ann = user::Entity::find_by_id(id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let found = contents(&db, &ann).await.unwrap();
+        assert!(found.projects.is_empty() && !found.agent.installed);
+        assert_eq!(found.agent.ready, Some(false));
+
+        let own_key = |env_var: &str| agent_credential::ActiveModel {
+            user_id: Set(id),
+            env_var: Set(env_var.to_string()),
+            value_encrypted: Set("x".to_string()),
+            updated_at: Set(Utc::now()),
+        };
+        own_key("OPENAI_API_KEY").insert(&db).await.unwrap();
+        assert_eq!(
+            contents(&db, &ann).await.unwrap().agent.ready,
+            Some(false),
+            "a Codex key does not sign Claude in"
+        );
+        own_key("ANTHROPIC_API_KEY").insert(&db).await.unwrap();
+        assert_eq!(contents(&db, &ann).await.unwrap().agent.ready, Some(true));
+
+        let ben = make_user(&db, "ben").await;
+        let bundle = format!("{BUNDLE}[settings.session]\ndefault_tool = \"opencode\"\n");
+        environments::assign_new(&db, ben, &bundle, "opencode").await;
+        let ben = user::Entity::find_by_id(ben)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let found = contents(&db, &ben).await.unwrap();
+        assert_eq!(found.projects, ["web"]);
+        assert_eq!(
+            (
+                found.agent.label.as_str(),
+                found.agent.installed,
+                found.agent.ready
+            ),
+            ("OpenCode", true, Some(true))
+        );
+        // The pages read these names.
+        assert_eq!(
+            serde_json::to_value(&found).unwrap(),
+            serde_json::json!({
+                "projects": ["web"], "agent": "OpenCode",
+                "agent_installed": true, "agent_ready": true,
+            })
+        );
     }
 
     /// Nothing of a refused change is kept, not even its valid half.

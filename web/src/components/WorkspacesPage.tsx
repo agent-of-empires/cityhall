@@ -2,7 +2,8 @@ import clsx from "clsx";
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
-import { api, ApiError, can, type Me, type WorkspaceItem } from "../lib/api";
+import { api, ApiError, can, type Me, type WorkspaceContents, type WorkspaceItem } from "../lib/api";
+import { workLine } from "../lib/environments";
 import { isOlderVersion } from "../lib/versions";
 import { activityText, EMPTY_FEED, type ActivityFeed } from "../lib/workspaceActivity";
 import { PageBody, PageHeader } from "./AppShell";
@@ -27,6 +28,7 @@ import {
   ValueCell,
 } from "./ui";
 import { VersionField } from "./VersionField";
+import { WorkspaceContentsList } from "./WorkspaceContentsList";
 import { modeText, WORKSPACE_MODE_LABEL, WORKSPACE_STATUS_META as STATUS_META } from "../lib/workspaceStatus";
 
 // Dismissing onboarding only persists on the server; `me` is fetched once by
@@ -254,7 +256,6 @@ function AdminWorkspaces({ me }: { me: Me }) {
     <>
       <PageHeader
         title="Workspaces"
-        meta="docker backend"
         actions={
           canWrite && items.some(outdated) ? (
             <Button variant="default" disabled={busy} onClick={selectOutdated}>
@@ -612,8 +613,10 @@ function MemberWorkspace({ me }: { me: Me }) {
   const [proxyOrigin, setProxyOrigin] = useState<string | null>(null);
   const [mode, setMode] = useState<string | null>(null);
   const [restartPending, setRestartPending] = useState(false);
+  const [fullMode, setFullMode] = useState(false);
+  const [contents, setContents] = useState<WorkspaceContents | null>(null);
   // null until known, so nothing is asked for that is already there.
-  const [missing, setMissing] = useState<Missing | null>(null);
+  const [gitMissing, setGitMissing] = useState<boolean | null>(null);
   const [firstRunOpen, setFirstRunOpen] = useState(false);
 
   useEffect(() => {
@@ -623,28 +626,30 @@ function MemberWorkspace({ me }: { me: Me }) {
         setProxyOrigin(w.proxy_origin);
         setMode(modeText(w.mode, w.mode_note));
         setRestartPending(w.restart_pending);
+        setFullMode(w.mode === "full");
+        setContents(w.contents);
       })
       .catch(() => {});
   }, []);
 
   useEffect(() => {
-    Promise.allSettled([api.getGitCredential(), api.getGitSshKey(), api.getAgentCredentials()]).then(
-      ([gitRes, sshRes, agentRes]) => {
-        const gitOk = gitRes.status === "fulfilled" && (gitRes.value.token_set || gitRes.value.shared_host !== null);
-        const sshOk = sshRes.status === "fulfilled" && sshRes.value.key_set;
-        const agentOk =
-          agentRes.status === "fulfilled" &&
-          agentRes.value.credentials.some((c) => c.value_set || c.shared || c.server);
-        setMissing({ git: !gitOk && !sshOk, agent: !agentOk });
-      },
-    );
+    Promise.allSettled([api.getGitCredential(), api.getGitSshKey()]).then(([gitRes, sshRes]) => {
+      const gitOk = gitRes.status === "fulfilled" && (gitRes.value.token_set || gitRes.value.shared_host !== null);
+      const sshOk = sshRes.status === "fulfilled" && sshRes.value.key_set;
+      setGitMissing(!gitOk && !sshOk);
+    });
   }, []);
 
-  const somethingMissing = missing !== null && (missing.git || missing.agent);
+  // Both at once, so the guide does not grow a step while it is being read.
+  const known = contents !== null && gitMissing !== null;
+  const missing: Missing = {
+    git: gitMissing === true,
+    agent: contents?.agent_ready === false,
+  };
 
   useEffect(() => {
-    if (somethingMissing && !me.onboarding_dismissed && !onboardingDismissedInSession.has(me.id)) setFirstRunOpen(true);
-  }, [somethingMissing, me.id, me.onboarding_dismissed]);
+    if (known && !me.onboarding_dismissed && !onboardingDismissedInSession.has(me.id)) setFirstRunOpen(true);
+  }, [known, me.id, me.onboarding_dismissed]);
 
   function openWorkspace() {
     if (proxyOrigin) window.open(`${proxyOrigin}/?cityhall_ws_exit=1`, "_blank", "noopener");
@@ -657,7 +662,7 @@ function MemberWorkspace({ me }: { me: Me }) {
 
   return (
     <>
-      <PageHeader title="My workspace" meta="docker backend" />
+      <PageHeader title="My workspace" />
       <PageBody className="max-w-[880px]">
         <div className="flex flex-col gap-[18px]">
           <div className="flex items-start justify-between gap-6 max-md:flex-col max-md:gap-4">
@@ -666,8 +671,7 @@ function MemberWorkspace({ me }: { me: Me }) {
                 Your workspace is ready
               </h2>
               <p className="m-0 max-w-[460px] text-sm leading-relaxed text-text-dim text-pretty">
-                A private aoe instance, yours alone, provisioned with the projects and coding agents your admin
-                selected.
+                {contents ? workLine(contents) : "It is yours alone."}
               </p>
               {mode && (
                 <p className="m-0 text-[13px] text-text-dim">
@@ -691,40 +695,49 @@ function MemberWorkspace({ me }: { me: Me }) {
             </Button>
           </div>
 
+          {contents && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <SectionLabel>In your workspace</SectionLabel>
+                <Button variant="text" className="px-0!" onClick={() => setFirstRunOpen(true)}>
+                  Show me how to start
+                </Button>
+              </div>
+              <WorkspaceContentsList contents={contents} />
+            </div>
+          )}
+
           <div className="grid gap-3 md:grid-cols-3">
-            <InfoCard
-              eyebrow="YOU OPEN IT"
-              body="The container starts on the first request. There is no start button."
-            />
-            <InfoCard
-              eyebrow="IDLE TIMEOUT"
-              body="It stops. Files, sessions and agent logins are kept on your volume."
-            />
+            <InfoCard eyebrow="YOU OPEN IT" body="It starts by itself. There is no start button." />
+            <InfoCard eyebrow="IDLE TIMEOUT" body="It stops when nobody uses it. Your files and sessions are kept." />
             <InfoCard eyebrow="YOU COME BACK" body="It resumes where you left it. An open session is never cut off." />
           </div>
 
-          {somethingMissing && (
+          {known && (missing.git || missing.agent) && (
             <div className={tableCardClass}>
-              <div className="flex items-center justify-between px-[17px] py-[13px]">
+              <div className="px-[17px] py-[13px]">
                 <SectionLabel>Before your first session</SectionLabel>
-                <Button variant="text" onClick={() => setFirstRunOpen(true)}>
-                  Walk me through it
-                </Button>
               </div>
               {missing.git && (
                 <ChecklistRow>
-                  Connect git for private projects, with a token, or an SSH key for{" "}
+                  Only for private projects: connect git, with a token, or an SSH key for{" "}
                   <code className="font-mono text-xs">git@</code> remotes
                 </ChecklistRow>
               )}
-              {missing.agent && <ChecklistRow>Give your agent a credential</ChecklistRow>}
+              {missing.agent && <ChecklistRow>Add your key for {contents.agent}</ChecklistRow>}
             </div>
           )}
         </div>
       </PageBody>
 
-      {firstRunOpen && missing && (
-        <FirstRunModal proxyOrigin={proxyOrigin} missing={missing} onFinish={closeFirstRun} />
+      {firstRunOpen && known && (
+        <FirstRunModal
+          proxyOrigin={proxyOrigin}
+          contents={contents}
+          missing={missing}
+          fullMode={fullMode}
+          onFinish={closeFirstRun}
+        />
       )}
     </>
   );

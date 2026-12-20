@@ -1,8 +1,10 @@
 import clsx from "clsx";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../lib/api";
-import { Button, Modal, SectionLabel } from "./ui";
+import { api, type WorkspaceContents } from "../lib/api";
+import { workLine } from "../lib/environments";
+import { Button, Modal } from "./ui";
+import { WorkspaceContentsList } from "./WorkspaceContentsList";
 
 /** What a person still has to bring before an agent can work for them. */
 export interface Missing {
@@ -11,22 +13,33 @@ export interface Missing {
 }
 
 /// A member's guided tour of their workspace, shown once until dismissed (#61
-/// design pass). Both "skip" and the final "Open workspace" persist the
+/// design pass): what is in it, how to start, and only then what is missing. Both "skip" and the final "Open workspace" persist the
 /// dismissal server side, so the tour never nags a member who has already seen
 /// it or chosen to move on.
 export function FirstRunModal({
   proxyOrigin,
+  contents,
   missing,
+  fullMode,
   onFinish,
 }: {
   proxyOrigin: string | null;
+  contents: WorkspaceContents;
   missing: Missing;
+  /** Whether the workspace has a terminal. */
+  fullMode: boolean;
   onFinish: () => void;
 }) {
+  const login = TERMINAL_LOGIN[contents.agent];
   const steps = [
-    <HowItWorksStep key="how" />,
-    <ConnectAccountsStep key="connect" missing={missing} />,
-    ...(missing.agent ? [<TerminalLoginStep key="terminal" />] : []),
+    <ContentsStep key="contents" contents={contents} />,
+    <StartStep key="start" />,
+    ...(missing.git || missing.agent
+      ? [<ConnectAccountsStep key="connect" missing={missing} agent={contents.agent} />]
+      : []),
+    ...(missing.agent && fullMode && login
+      ? [<TerminalLoginStep key="terminal" agent={contents.agent} command={login} />]
+      : []),
   ];
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -61,7 +74,7 @@ export function FirstRunModal({
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <Button variant="ghost" disabled={busy} onClick={() => void finish(false)}>
-            {step === 0 ? "Skip" : "I'll do this later"}
+            {step === 0 ? "Skip" : "Close"}
           </Button>
           <div className="flex gap-2 max-md:w-full">
             <Button disabled={step === 0 || busy} onClick={() => setStep(step - 1)}>
@@ -95,30 +108,36 @@ function StepHeading({ title, subcopy }: { title: string; subcopy: string }) {
   );
 }
 
-function InfoTile({ eyebrow, body }: { eyebrow: string; body: string }) {
+function ContentsStep({ contents }: { contents: WorkspaceContents }) {
   return (
-    <div className="rounded-md border border-border-soft p-3.5">
-      <SectionLabel className="text-accent">{eyebrow}</SectionLabel>
-      <p className="mt-1.5 text-[12.5px] leading-relaxed text-text-dim">{body}</p>
+    <div className="space-y-3.5">
+      <StepHeading title="What is in your workspace" subcopy={workLine(contents)} />
+      <WorkspaceContentsList contents={contents} />
     </div>
   );
 }
 
-function HowItWorksStep() {
+function StartStep() {
   return (
     <div className="space-y-3.5">
       <StepHeading
-        title="How your workspace works"
-        subcopy="One long-lived aoe instance, yours alone, with its own persistent volume."
+        title="How to start"
+        subcopy="Open your workspace and press New session. Then write in plain words."
       />
-      <div className="grid gap-2.5 md:grid-cols-3">
-        <InfoTile eyebrow="YOU OPEN IT" body="Starts on the first request. No start button." />
-        <InfoTile eyebrow="IDLE TIMEOUT" body="Stops. Everything on the volume is kept." />
-        <InfoTile eyebrow="YOU RETURN" body="Resumes exactly where you left it." />
-      </div>
+      <dl className="space-y-3 text-[13.5px] leading-relaxed">
+        <div>
+          <dt className="text-text-dim">A good first question</dt>
+          <dd className="m-0 text-text">“What is this project, and what can you do for me here?”</dd>
+        </div>
+        <div>
+          <dt className="text-text-dim">Skills: tasks the agent already knows how to do</dt>
+          <dd className="m-0 text-text">
+            Type <code className="font-mono text-text-bright">/</code> in the message box and pick one.
+          </dd>
+        </div>
+      </dl>
       <p className="text-[12.5px] leading-relaxed text-text-hint">
-        You get the message composer and the structured view. Terminal and diff panes, project management and advanced
-        settings are managed by your admin.
+        The workspace stops when nobody uses it. Your files and sessions are kept.
       </p>
     </div>
   );
@@ -136,54 +155,53 @@ function AccountLinkCard({ title, body }: { title: string; body: string }) {
   );
 }
 
-function ConnectAccountsStep({ missing }: { missing: Missing }) {
+function ConnectAccountsStep({ missing, agent }: { missing: Missing; agent: string }) {
   return (
     <div className="space-y-3">
       <StepHeading
-        title="Connect your accounts"
-        subcopy="This is optional. Set it up on the Account page, then come back here whenever you like."
+        title={missing.agent ? `Add your key for ${agent}` : "Private projects"}
+        subcopy={
+          missing.agent ? `${agent} cannot answer without one.` : "Only if you work on a project that is not public."
+        }
       />
-      {missing.git && (
-        <AccountLinkCard
-          title="Git credential"
-          body="A personal access token for https:// clones, or an SSH key for git@ remotes. Commits made in your workspace are attributed to you."
-        />
-      )}
       {missing.agent && (
         <AccountLinkCard
-          title="Agent credential"
-          body="An API key or subscription token for the coding agent you use, so it can authenticate inside your workspace."
+          title="Agent key"
+          body={
+            agent === "Claude"
+              ? "An API key. Or, with a subscription, the token from claude setup-token, run on your own computer."
+              : "An API key from the provider."
+          }
+        />
+      )}
+      {missing.git && (
+        <AccountLinkCard
+          title="Git login"
+          body="For private projects only: a token for https:// addresses, or an SSH key for git@ ones. Your commits then carry your name."
         />
       )}
     </div>
   );
 }
 
-function TerminalLoginStep() {
+/// How each agent signs in with a subscription, by its label. One that is not
+/// here has no such step.
+const TERMINAL_LOGIN: Record<string, string> = {
+  Claude: "claude auth login",
+  Codex: "codex login --device-auth",
+  Gemini: "gemini",
+};
+
+function TerminalLoginStep({ agent, command }: { agent: string; command: string }) {
   return (
     <div className="space-y-3">
       <StepHeading
-        title="Subscriptions"
-        subcopy="If your workspace has a terminal (Full mode), open a terminal session and run the one you use. The login is written to the agent's own config directory, which lives on your volume, so it survives a restart. Without a terminal (Composer mode), use an API key from Account."
+        title={`Or use your ${agent} subscription`}
+        subcopy="Instead of a key: open a terminal in your workspace and run this once. The login is kept."
       />
-      <pre className="overflow-x-auto rounded-md border border-border-soft bg-code-bg p-3.5 font-mono text-[12.5px] leading-[1.9] text-text">
-        <span className="text-text-faint">$</span> codex login --device-auth{" "}
-        <span className="text-text-hint"># ChatGPT subscription</span>
-        {"\n"}
-        <span className="text-text-faint">$</span> gemini <span className="text-text-hint"># prompts on first run</span>
-        {"\n"}
-        <span className="text-text-faint">$</span> opencode auth login{" "}
-        <span className="text-text-hint"># per provider</span>
-        {"\n"}
-        <span className="text-text-faint">$</span> claude auth login{" "}
-        <span className="text-text-hint"># Pro/Max subscription</span>
+      <pre className="m-0 overflow-x-auto rounded-md border border-border-soft bg-code-bg p-3.5 font-mono text-[12.5px] text-text">
+        <span className="text-text-faint">$</span> {command}
       </pre>
-      <p className="text-[12.5px] leading-relaxed text-text-hint">
-        In Composer mode, Claude alone also works with a subscription: run{" "}
-        <code className="font-mono text-text">claude setup-token</code> anywhere you are logged in and store the result
-        in Account. If an agent is missing entirely, aoe prints the exact{" "}
-        <code className="font-mono text-text">npm install -g</code> command when you pick it.
-      </p>
     </div>
   );
 }

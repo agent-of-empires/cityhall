@@ -84,7 +84,7 @@ export const FIELDS: FormField[] = [
     field: "update_check_mode",
     label: "Update checks",
     description:
-      "A workspace is replaced by its image, so a user cannot act on an update banner; `off` suits most deployments.",
+      "A workspace is replaced by its image, so a user cannot act on an update banner. Off suits most deployments.",
     kind: "select",
     options: [
       { value: "notify", label: "Notify" },

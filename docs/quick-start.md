@@ -49,10 +49,10 @@ checklist disappears once every step is either configured or skipped. Each item
 also links straight to the settings page that owns it, if you would rather not
 use the wizard at all.
 
-Members see a smaller version of this: their workspace page carries a
-"before your first session" checklist with what is still missing (a git login, an
-agent credential) and a one-time guide. Both stay away when their environment
-already brings everything.
+Members see a smaller version of this: their workspace page names the projects and
+the agent they will find, and a one-time guide tells them how to start and how to
+find skills. A "before your first session" checklist shows what is still missing (a
+git login, a key for their agent), and stays away when nothing is.
 
 ## Manage users without the UI
 

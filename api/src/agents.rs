@@ -22,6 +22,9 @@ pub struct WorkspaceAgent {
     /// install map is keyed on.
     pub name: &'static str,
     pub label: &'static str,
+    /// Whether it answers without a key or login. OpenCode comes with free models
+    /// (limited by its provider), so nobody has to be asked for a key first.
+    pub works_without_key: bool,
 }
 
 /// Every agent an operator may select, and nothing else. Ordered the way the
@@ -36,18 +39,22 @@ pub const CATALOG: &[WorkspaceAgent] = &[
     WorkspaceAgent {
         name: "claude",
         label: "Claude",
+        works_without_key: false,
     },
     WorkspaceAgent {
         name: "codex",
         label: "Codex",
+        works_without_key: false,
     },
     WorkspaceAgent {
         name: "gemini",
         label: "Gemini",
+        works_without_key: false,
     },
     WorkspaceAgent {
         name: "opencode",
         label: "OpenCode",
+        works_without_key: true,
     },
 ];
 

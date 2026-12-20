@@ -236,8 +236,15 @@ pub async fn me(
     } else {
         None
     };
+    // Only tells the person what they will find, so it must not keep the page,
+    // and with it the way into the workspace, from loading.
+    let contents = super::environments::contents(&state.db, &caller.user)
+        .await
+        .inspect_err(|e| tracing::warn!("could not read what the workspace contains: {e:?}"))
+        .ok();
     Ok(Json(serde_json::json!({
         "status": status,
+        "contents": contents,
         "pinned_version": row.as_ref().and_then(|r| r.pinned_version.clone()),
         "effective_version": effective,
         "mode": mode,
