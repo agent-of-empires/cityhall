@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { Modal } from "./ui";
+import { Modal, ValueCell } from "./ui";
 
 // Modal reads the focused element as it renders, and these tests run without a DOM.
 vi.stubGlobal("document", { activeElement: null });
@@ -22,5 +22,17 @@ describe("Modal", () => {
         </Modal>,
       ),
     ).toContain('aria-label="Close"');
+  });
+});
+
+describe("ValueCell", () => {
+  const cell = (value: string) => renderToStaticMarkup(<ValueCell label="Last active" value={value} />);
+
+  it("leaves out an empty value, on a phone only", () => {
+    expect(cell("-")).toMatch(/max-md:hidden.*>-<\/td>/);
+  });
+
+  it("keeps a zero, which is an answer", () => {
+    expect(cell("0")).not.toContain("max-md:hidden");
   });
 });
