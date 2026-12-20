@@ -22,6 +22,7 @@ mod seed;
 mod server;
 mod service;
 mod shared_access;
+mod start_page;
 mod state;
 mod workspace_env;
 mod workspaces;
