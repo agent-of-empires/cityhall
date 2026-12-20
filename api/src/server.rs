@@ -15,7 +15,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::error::AppError;
 use crate::handlers::{
-    agent_credentials, auth, dashboard, oidc, roles, settings, setup, signup, users,
+    agent_credentials, auth, dashboard, environments, oidc, roles, settings, setup, signup, users,
     workspace_config, workspaces,
 };
 use crate::mailer::base_url;
@@ -97,6 +97,14 @@ pub fn api_router(state: AppState) -> Router {
         .route(
             "/settings/workspace-config",
             get(workspace_config::get_config).put(workspace_config::update_config),
+        )
+        .route(
+            "/environments",
+            get(environments::list).post(environments::create),
+        )
+        .route(
+            "/environments/{id}",
+            patch(environments::update).delete(environments::delete),
         )
         .route("/settings/setup", get(setup::get).put(setup::update))
         .route(

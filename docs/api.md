@@ -301,6 +301,44 @@ Requires `roles.write`. Deletes a role. Built-in roles cannot be deleted
 (`403`), and a role still assigned to users cannot be deleted (`409`). Returns
 `{ "deleted": true }`.
 
+### `GET /api/environments`
+
+Requires `settings.read`. The named sets of configuration that workspaces are
+provisioned with, the default one first. `people` counts the users of each; users
+without an environment of their own count for the default one. `bundle` is the aoe
+config document.
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Default",
+    "is_default": true,
+    "people": 3,
+    "agents": ["claude"],
+    "projects": ["cityhall"],
+    "bundle": "schema_version = 1\n...",
+    "bundle_updated_at": "2026-12-20T14:08:58Z"
+  }
+]
+```
+
+### `POST /api/environments`
+
+Requires `settings.write`. Takes `name` (unique, up to 60 characters) and returns
+the new, empty environment.
+
+### `PATCH /api/environments/{id}`
+
+Requires `settings.write`. Takes any of `name`, `bundle`, and `agents`, and
+returns the environment. An absent field stays as it is; an invalid one refuses
+the whole change. A change reaches a workspace at its next start.
+
+### `DELETE /api/environments/{id}`
+
+Requires `settings.write`. The default environment, and one that users are
+assigned to, cannot be deleted (`409`). Returns `{ "deleted": true }`.
+
 ### `GET /api/settings/smtp`
 
 Requires `settings.read`. Returns the effective SMTP configuration. The password
@@ -694,8 +732,8 @@ ignored if sent.
 `image_template` is required; `idle_stop_minutes` must be at least 1. A name in
 `agents` that is not in the catalog is rejected with 400 and nothing is stored.
 
-`agents` is optional, and the three cases differ: omitting it preserves the
-stored set, `[]` clears it, and a list replaces it. Omission preserves rather
+`agents` are the default environment's. The field is optional, and the three
+cases differ: omitting it preserves the stored set, `[]` clears it, and a list replaces it. Omission preserves rather
 than clears so a client that predates the field cannot wipe the selection just by
 saving the idle timeout.
 

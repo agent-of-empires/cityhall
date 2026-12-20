@@ -17,20 +17,23 @@ import { parse, stringify } from "smol-toml";
 
 export type Doc = Record<string, unknown>;
 
+/// Where a settings leaf sits in the document.
+export type SettingKey = { section: string; field: string };
+
 /// A settings leaf the form renders. `undefined` as a value means "not
 /// overridden": the key is absent from the document and the workspace uses
 /// whatever the aoe build defaults to.
-export type FormField = {
-  section: string;
-  field: string;
+export type FormField = SettingKey & {
   label: string;
   description: string;
 } & (
-  | { kind: "agent" }
-  | { kind: "toggle" }
-  | { kind: "number"; min: number }
-  | { kind: "select"; options: { value: string; label: string }[] }
-);
+    | { kind: "toggle" }
+    | { kind: "number"; min: number }
+    | { kind: "select"; options: { value: string; label: string }[] }
+  );
+
+/// The agent a new session starts with, chosen from the environment's agents.
+export const DEFAULT_AGENT = { section: "session", field: "default_tool" };
 
 /// Labels and descriptions are paraphrased from the `#[setting(...)]`
 /// declarations in aoe's `src/session/config.rs`. Keys must match exactly:
@@ -41,13 +44,6 @@ export type FormField = {
 /// aoe install in front of them, and it must not be `local_only` in aoe's
 /// schema, because `apply` strips those before merging.
 export const FIELDS: FormField[] = [
-  {
-    section: "session",
-    field: "default_tool",
-    label: "Default agent",
-    description: "Agent a new session starts with, from the ones ticked under Workspace defaults.",
-    kind: "agent",
-  },
   {
     section: "acp",
     field: "offer_structured_in_new_session",
@@ -159,7 +155,7 @@ function table(doc: Doc, key: string): Doc | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Doc) : undefined;
 }
 
-export function readSetting(doc: Doc, f: FormField): unknown {
+export function readSetting(doc: Doc, f: SettingKey): unknown {
   return table(table(doc, "settings") ?? {}, f.section)?.[f.field];
 }
 
@@ -168,7 +164,7 @@ export function readSetting(doc: Doc, f: FormField): unknown {
 /// Removal prunes the section and the `[settings]` table once they are empty,
 /// so clearing every override leaves a document that overrides nothing rather
 /// than one carrying empty tables that read as configuration.
-export function writeSetting(doc: Doc, f: FormField, value: unknown): Doc {
+export function writeSetting(doc: Doc, f: SettingKey, value: unknown): Doc {
   const settings = { ...(table(doc, "settings") ?? {}) };
   const section = { ...(table(settings, f.section) ?? {}) };
 

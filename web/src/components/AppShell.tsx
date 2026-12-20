@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Boxes, ExternalLink, LayoutDashboard, LogOut, Menu, Settings, Shield, Users, X } from "lucide-react";
+import { Boxes, ExternalLink, Layers, LayoutDashboard, LogOut, Menu, Settings, Shield, Users, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { api, can, type Me } from "../lib/api";
@@ -63,6 +63,7 @@ function useNavGroups(me: Me): NavGroup[] {
     groups.push({
       label: "Configure",
       items: [
+        { to: "/environments", label: "Environments", icon: Layers },
         {
           to: "/settings",
           label: "Settings",

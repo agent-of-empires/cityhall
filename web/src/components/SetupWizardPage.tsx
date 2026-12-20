@@ -15,20 +15,10 @@ import {
   type WorkspaceSettings,
 } from "../lib/api";
 import { parseBundle, readProjects, stringifyBundle, writeProjects, type ProjectRow } from "../lib/bundleForm";
+import { docForAgents, toggleAgent } from "../lib/environments";
 import { fetchSetupInputs } from "../lib/setupInputs";
 import { SETUP_STEPS, setupSteps, type SetupInputs } from "../lib/setupProgress";
 import { Button, Card, ErrorText, Field, Input, Select, SectionLabel, Toggle } from "./ui";
-
-/** Tick or untick one agent, keeping the selection in the catalog's order (the
- *  server stores a canonical set, and a reordered-but-identical list would
- *  otherwise read as a change). Kept local rather than imported from
- *  WorkspaceSettings.tsx, which owns that file for its own settings page. */
-function toggleAgentLocal(selected: string[], catalog: AvailableAgent[], name: string, on: boolean): string[] {
-  const next = new Set(selected);
-  if (on) next.add(name);
-  else next.delete(name);
-  return catalog.filter((a) => next.has(a.name)).map((a) => a.name);
-}
 
 /** The admin setup wizard (#59-ish): a full-screen, seven-step walkthrough of
  *  the settings a fresh CityHall needs before a team can use it. Every step
@@ -224,6 +214,28 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
     }
   }
 
+  /** Also keeps new sessions from starting with an agent that is not ticked. */
+  async function saveAgentsStep(): Promise<boolean> {
+    if (!(await saveWorkspaceSettingsStep())) return false;
+    try {
+      // The stored document, not the one in this form, which can hold projects
+      // that are still being typed.
+      const stored = parseBundle((await api.getWorkspaceConfig()).bundle);
+      // One that cannot be read is reported by the projects step.
+      if ("error" in stored) return true;
+      const next = docForAgents(stored.doc, agents, availableAgents);
+      if (next !== stored.doc) await api.updateWorkspaceConfig(stringifyBundle(next));
+      if (projectDoc) {
+        const local = docForAgents(projectDoc, agents, availableAgents);
+        if (local !== projectDoc) setConfigBundle(stringifyBundle(local));
+      }
+      return true;
+    } catch (e) {
+      setStepError(e instanceof ApiError ? e.message : "could not save the agent new sessions start with");
+      return false;
+    }
+  }
+
   async function saveVersionStep(): Promise<boolean> {
     if (!defaultVersion.trim()) {
       setStepError("choose a default aoe version; workspaces cannot start without one");
@@ -371,7 +383,7 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
       case "version":
         return saveVersionStep();
       case "agents":
-        return saveWorkspaceSettingsStep();
+        return saveAgentsStep();
       case "projects":
         return saveProjectsStep();
       case "email":
@@ -540,7 +552,7 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
               <AgentsStep
                 agents={agents}
                 availableAgents={availableAgents}
-                onToggle={(name, on) => setAgents((prev) => toggleAgentLocal(prev, availableAgents, name, on))}
+                onToggle={(name, on) => setAgents((prev) => toggleAgent(prev, availableAgents, name, on))}
               />
             )}
 
@@ -868,7 +880,7 @@ function ProjectsStep({
         <span className="font-mono text-[13px] text-branch">◆</span>
         <p className="text-[13px] leading-relaxed text-text-dim">
           Already have a configured aoe install? Run <code className="font-mono text-text">aoe cityhall export</code>{" "}
-          and paste the resulting TOML from Settings &rarr; Workspace config instead.
+          and paste the resulting text under Environments &rarr; Default &rarr; Edit as text instead.
         </p>
       </Card>
     </StepShell>

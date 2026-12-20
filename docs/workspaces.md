@@ -257,12 +257,16 @@ A locked-down workspace cannot configure itself. In CityHall client mode aoe
 closes `PATCH /api/settings`, the project CRUD routes, and `POST /api/git/clone`,
 and the project registry starts empty, so a fresh workspace has no project for
 the user to launch a session against. CityHall fills that gap with a **config
-bundle**: one TOML document holding the aoe settings and the project list every
+bundle**: one TOML document holding the aoe settings and the project list a
 workspace should have.
+
+Each document belongs to an **environment**, a named set that also holds the
+coding agents to install. An admin manages them on the **Environments** page.
+Every install has one called Default, which everyone uses.
 
 Produce one from a configured aoe install (`aoe cityhall export --out
 cityhall.toml`, or its dashboard under **Settings → CityHall**) and paste or
-upload it under **Settings → Workspace config**. It looks like this:
+upload it under **Environments → Default → Edit as text**. It looks like this:
 
 ```toml
 schema_version = 1
@@ -281,21 +285,20 @@ means nothing inside a container, so aoe clones each remote into the workspace's
 data volume and registers it. Settings are a sparse patch, so only the fields
 the admin actually changed are carried.
 
-An aoe install is a convenience here, not a prerequisite. The page offers two
-views of the same document, and switching between them carries unsaved edits:
+An aoe install is a convenience here, not a prerequisite. The environment's page
+edits the same document:
 
-- **Form** edits the project list and a curated set of settings with labels and
-  descriptions, so no TOML has to be written. It is deliberately not every aoe
-  setting: CityHall has no aoe process to ask for the schema, and the aoe version
-  a workspace runs is per-user, so any field list it claimed to be complete could
-  describe a version nobody runs. Editing here rewrites the document from its
+- **Projects, agents and settings** have controls of their own, and each change is
+  saved as it is made. The settings are deliberately not every aoe setting:
+  CityHall has no aoe process to ask for the schema, and the aoe version a
+  workspace runs is per-user, so any field list it claimed to be complete could
+  describe a version nobody runs. A change here rewrites the document from its
   values, which drops comments; the page warns when there are any.
-- **TOML** is the whole document. It is how an uploaded export gets in, how a
-  field the form does not render gets set, and where comments survive. **Start
-  from scratch** seeds a commented skeleton to fill in by hand.
+- **Edit as text** shows the whole document. It is how an uploaded export gets in,
+  how a setting without a control gets set, and where comments survive.
 
 Either way, `schema_version = 1` on its own is a valid document; it just
-provisions nothing. Nothing the form does not render is dropped on save: unknown
+provisions nothing. Nothing without a control is dropped on save: unknown
 sections, `[meta]`, and extra keys on a project are all preserved.
 
 To deliver it, set `WORKSPACE_BUNDLE_ORIGIN` to the origin a *workspace* uses to
@@ -410,7 +413,7 @@ See [The home volume](#the-home-volume).
 
 #### Handing users a workspace that is already set up
 
-Tick the agents under **Settings → Workspaces** and a workspace installs them
+Tick the agents in the person's [environment](#workspace-configuration) and a workspace installs them
 itself, so a user opens one that is ready to use instead of installing something
 first. Leave them all unticked and nothing is installed, which is the behaviour
 above.
@@ -443,8 +446,8 @@ the same as a user running the command by hand.
 default once, and does not reinstall it on every start. Unticking an agent does
 not uninstall anything either; it only stops new workspaces from getting it.
 
-To set which agent a new session picks by default, choose it under **Settings →
-Workspace config**, which lists the ticked agents, or write it in the document:
+To set which agent a new session picks by default, choose it below the ticked
+agents, or write it in the document:
 
 ```toml
 [settings.session]

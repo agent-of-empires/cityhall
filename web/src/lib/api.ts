@@ -282,13 +282,28 @@ export interface WorkspaceSettingsUpdate {
   /// Recreate every running workspace so a saved policy applies now, which ends
   /// whatever their users are running. Stopped workspaces never need it.
   restart_running: boolean;
-  /// The agents a workspace should arrive with. Absent would preserve whatever is
-  /// stored, which is what an older client relies on; this one always sends the
-  /// selection, so it is required here.
-  agents: string[];
+  /// The default environment's agents. Absent keeps what is stored.
+  agents?: string[];
 }
 
-/// The aoe config bundle every workspace is provisioned with. Opaque TOML:
+/// A named set of configuration people's workspaces are provisioned with.
+export interface Environment {
+  id: number;
+  name: string;
+  is_default: boolean;
+  /// How many people use it; for the default one, everybody without their own.
+  people: number;
+  agents: string[];
+  projects: string[];
+  /// The aoe config bundle, opaque TOML.
+  bundle: string;
+  bundle_updated_at: string | null;
+}
+
+/// Absent fields stay as they are.
+export type EnvironmentUpdate = Partial<Pick<Environment, "name" | "bundle" | "agents">>;
+
+/// The aoe config bundle of the default environment. Opaque TOML:
 /// aoe owns the format, CityHall stores and serves it.
 export interface WorkspaceConfig {
   bundle: string;
@@ -503,6 +518,12 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ bundle }),
     }),
+  listEnvironments: () => request<Environment[]>("/environments"),
+  createEnvironment: (name: string) =>
+    request<Environment>("/environments", { method: "POST", body: JSON.stringify({ name }) }),
+  updateEnvironment: (id: number, patch: EnvironmentUpdate) =>
+    request<Environment>(`/environments/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteEnvironment: (id: number) => request<{ deleted: boolean }>(`/environments/${id}`, { method: "DELETE" }),
   getSetupState: () => request<SetupState>("/settings/setup"),
   updateSetupState: (update: SetupState) =>
     request<SetupState>("/settings/setup", {
