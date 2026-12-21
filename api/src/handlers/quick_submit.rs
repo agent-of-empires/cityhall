@@ -14,7 +14,7 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::auth::{admin_only, ensure_user_allowed};
+use crate::auth::{admin_only, ensure_user_allowed, oidc_admin_role, roles_claim_allows_admin};
 use crate::crypto::Secret;
 use crate::entities::{user, workspace};
 use crate::error::AppError;
@@ -34,7 +34,7 @@ struct ServiceClaims {
     #[serde(default)]
     email: Option<String>,
     #[serde(default)]
-    roles: Vec<String>,
+    roles: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -99,8 +99,12 @@ async fn authorize(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppE
         .filter(|value| !value.is_empty())
         .ok_or(AppError::Unauthorized)?;
     let claims = verify_token(state, raw).await?;
-    if admin_only() && !claims.roles.iter().any(|role| role == "admin") {
-        return Err(AppError::Forbidden("admin only"));
+    if admin_only() {
+        if let Some(roles) = claims.roles.as_deref() {
+            if !roles_claim_allows_admin(roles, oidc_admin_role().as_deref()) {
+                return Err(AppError::Forbidden("admin only"));
+            }
+        }
     }
     let user = match crate::service::find_by_oidc_subject(&state.db, &claims.sub).await? {
         Some(user) => user,
@@ -425,5 +429,21 @@ mod tests {
         assert_eq!(envelope["model"], "m");
         assert_eq!(envelope["agent"], "a");
         assert_eq!(envelope["raw"]["replay_rows"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn service_claims_distinguish_player_roles_from_missing_claim() {
+        let absent: ServiceClaims = serde_json::from_value(json!({"sub": "u"})).unwrap();
+        assert!(absent.roles.is_none());
+        let present: ServiceClaims =
+            serde_json::from_value(json!({"sub": "u", "roles": ["member"]})).unwrap();
+        assert_eq!(present.roles, Some(vec!["member".to_string()]));
+    }
+
+    #[test]
+    fn service_roles_claim_uses_configured_admin_role() {
+        let member = vec!["member".to_string()];
+        assert!(!roles_claim_allows_admin(&member, Some("admin")));
+        assert!(roles_claim_allows_admin(&member, None));
     }
 }
