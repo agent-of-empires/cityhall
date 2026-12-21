@@ -82,9 +82,9 @@ pub fn oidc_admin_role_from(value: Option<String>) -> Option<String> {
     (!role.is_empty()).then_some(role)
 }
 
-pub fn roles_claim_allows_admin(roles: &[String], admin_role: Option<&str>) -> bool {
+pub fn roles_claim_allows_admin(roles: Option<&[String]>, admin_role: Option<&str>) -> bool {
     match admin_role {
-        Some(role) => roles.iter().any(|candidate| candidate == role),
+        Some(role) => roles.is_some_and(|roles| roles.iter().any(|candidate| candidate == role)),
         None => true,
     }
 }
@@ -126,16 +126,18 @@ pub fn id_token_roles(raw: &str) -> Option<Vec<String>> {
         .decode(payload)
         .ok()?;
     let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
-    value
-        .get("roles")
-        .and_then(|roles| roles.as_array())
-        .map(|roles| {
-            roles
-                .iter()
-                .filter_map(|r| r.as_str())
-                .map(str::to_string)
-                .collect()
-        })
+    value.get("roles").map(|roles| {
+        roles
+            .as_array()
+            .map(|roles| {
+                roles
+                    .iter()
+                    .filter_map(|r| r.as_str())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
 }
 
 /// `Domain` from `CITYHALL_COOKIE_DOMAIN` (empty: host-only) and `Secure` when
@@ -529,6 +531,10 @@ mod tests {
             )
         };
         assert_eq!(id_token_roles(&encode(r#"{"sub":"user"}"#)), None);
+        assert_eq!(
+            id_token_roles(&encode(r#"{"roles":"admin"}"#)),
+            Some(vec![])
+        );
         assert_eq!(
             id_token_roles(&encode(r#"{"roles":["admin","researcher"]}"#)),
             Some(vec!["admin".to_string(), "researcher".to_string()])

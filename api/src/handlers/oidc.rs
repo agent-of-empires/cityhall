@@ -216,15 +216,13 @@ async fn complete(
             tracing::warn!("OIDC id_token verification failed: {e}");
             "ID token verification failed".to_string()
         })?;
-    if crate::auth::admin_only() {
-        if let Some(roles) = crate::auth::id_token_roles(&id_token.to_string()) {
-            if !crate::auth::roles_claim_allows_admin(
-                &roles,
-                crate::auth::oidc_admin_role().as_deref(),
-            ) {
-                return Err("admin_only".to_string());
-            }
-        }
+    if crate::auth::admin_only()
+        && !crate::auth::roles_claim_allows_admin(
+            crate::auth::id_token_roles(&id_token.to_string()).as_deref(),
+            crate::auth::oidc_admin_role().as_deref(),
+        )
+    {
+        return Err("admin_only".to_string());
     }
 
     let email = claims
@@ -524,13 +522,25 @@ mod tests {
         let admin = vec!["admin".to_string()];
         let owner = vec!["owner".to_string()];
 
-        assert!(crate::auth::roles_claim_allows_admin(&admin, Some("admin")));
-        assert!(!crate::auth::roles_claim_allows_admin(
-            &member,
+        assert!(crate::auth::roles_claim_allows_admin(
+            Some(&admin),
             Some("admin")
         ));
-        assert!(crate::auth::roles_claim_allows_admin(&member, None));
-        assert!(crate::auth::roles_claim_allows_admin(&owner, Some("owner")));
+        assert!(!crate::auth::roles_claim_allows_admin(
+            Some(&member),
+            Some("admin")
+        ));
+        assert!(!crate::auth::roles_claim_allows_admin(None, Some("admin")));
+        assert!(!crate::auth::roles_claim_allows_admin(
+            Some(&[]),
+            Some("admin")
+        ));
+        assert!(crate::auth::roles_claim_allows_admin(Some(&member), None));
+        assert!(crate::auth::roles_claim_allows_admin(None, None));
+        assert!(crate::auth::roles_claim_allows_admin(
+            Some(&owner),
+            Some("owner")
+        ));
     }
 
     #[test]
