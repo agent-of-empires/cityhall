@@ -36,9 +36,10 @@ struct Flow {
     verifier: String,
 }
 
-fn flow_cookie(value: String) -> Cookie<'static> {
+fn flow_cookie(value: String, secure: bool) -> Cookie<'static> {
     let mut cookie = Cookie::new(FLOW_COOKIE, value);
     cookie.set_http_only(true);
+    cookie.set_secure(secure);
     cookie.set_same_site(SameSite::Lax);
     cookie.set_path("/");
     cookie
@@ -113,7 +114,11 @@ pub async fn login(
     // is compared against it to stop login CSRF. Encrypt with crypto.rs if this
     // ever needs integrity beyond HttpOnly + state binding.
     let value = serde_json::to_string(&flow).map_err(|_| AppError::Internal("flow encode"))?;
-    Ok((jar.add(flow_cookie(value)), Redirect::to(auth_url.as_str())))
+    let secure = base_url(&headers).starts_with("https://");
+    Ok((
+        jar.add(flow_cookie(value, secure)),
+        Redirect::to(auth_url.as_str()),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -461,5 +466,14 @@ mod tests {
         assert!(validate_update(&request(true, "   ", "cid")).is_err());
         assert!(validate_update(&request(true, "https://idp.example", "")).is_err());
         assert!(validate_update(&request(true, "https://idp.example", "cid")).is_ok());
+    }
+
+    #[test]
+    fn flow_cookie_requires_secure_transport_when_https() {
+        let cookie = flow_cookie("state".to_string(), true);
+        assert_eq!(cookie.secure(), Some(true));
+        assert_eq!(cookie.http_only(), Some(true));
+        assert_eq!(cookie.same_site(), Some(SameSite::Lax));
+        assert_eq!(cookie.path(), Some("/"));
     }
 }
