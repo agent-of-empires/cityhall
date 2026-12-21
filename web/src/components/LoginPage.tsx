@@ -74,9 +74,9 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
         <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-text-bright">Sign in</h1>
         <p className="text-sm text-text-dim">The control plane for your team's aoe workspaces.</p>
       </div>
-      {adminOnly && (
+      {adminOnly && ssoEnabled && (
         <div className="rounded border border-border-soft bg-surface-2 px-3 py-2 text-[12.5px] text-text-dim">
-          This deployment is in admin-only pilot mode. Only administrators can sign in.
+          Single sign-on is limited to administrators while this deployment is in pilot mode.
         </div>
       )}
       {!providersLoaded && <p className="text-sm text-text-dim">Loading sign-in options...</p>}

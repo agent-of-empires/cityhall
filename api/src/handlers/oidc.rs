@@ -217,9 +217,10 @@ async fn complete(
             "ID token verification failed".to_string()
         })?;
     if crate::auth::admin_only() {
-        let roles = crate::auth::id_token_roles(&id_token.to_string());
-        if !roles.iter().any(|role| role == "admin") {
-            return Err("admin_only".to_string());
+        if let Some(roles) = crate::auth::id_token_roles(&id_token.to_string()) {
+            if !roles.iter().any(|role| role == "admin") {
+                return Err("admin_only".to_string());
+            }
         }
     }
 
@@ -230,10 +231,17 @@ async fn complete(
     let subject = claims.subject().to_string();
 
     let user = provision(db, &cfg, &email, &subject).await?;
-    crate::auth::ensure_user_allowed(db, &user)
-        .await
-        .map_err(|_| "admin_only".to_string())?;
     Ok(user.id)
+}
+
+fn login_error(err: AppError) -> String {
+    match err {
+        AppError::Forbidden(_) => "admin_only".to_string(),
+        other => {
+            tracing::warn!("OIDC authorization check failed: {other}");
+            "account lookup failed".to_string()
+        }
+    }
 }
 
 /// Find-or-provision the local account for an OIDC identity.
@@ -250,10 +258,16 @@ async fn provision(
         .await
         .map_err(err)?
     {
+        crate::auth::ensure_user_allowed(db, &u)
+            .await
+            .map_err(login_error)?;
         return Ok(u);
     }
     // 2. Existing local account with this email: link it.
     if let Some(u) = service::find_by_email(db, email).await.map_err(err)? {
+        crate::auth::ensure_user_allowed(db, &u)
+            .await
+            .map_err(login_error)?;
         let mut active: crate::entities::user::ActiveModel = u.into();
         active.oidc_subject = Set(Some(subject.to_string()));
         return active
@@ -271,6 +285,9 @@ async fn provision(
         return Err("your email domain is not allowed to sign in".to_string());
     }
     let role_id = service::signup_role_id(db).await.map_err(err)?;
+    crate::auth::ensure_role_allowed(db, Some(role_id))
+        .await
+        .map_err(login_error)?;
 
     // Username defaults to the email; on the rare collision, add a suffix.
     let mut username = email.to_string();
@@ -487,5 +504,14 @@ mod tests {
         assert_eq!(cookie.http_only(), Some(true));
         assert_eq!(cookie.same_site(), Some(SameSite::Lax));
         assert_eq!(cookie.path(), Some("/"));
+    }
+
+    #[test]
+    fn login_error_maps_only_forbidden_to_admin_only() {
+        assert_eq!(login_error(AppError::Forbidden("denied")), "admin_only");
+        assert_eq!(
+            login_error(AppError::Internal("database unavailable")),
+            "account lookup failed"
+        );
     }
 }

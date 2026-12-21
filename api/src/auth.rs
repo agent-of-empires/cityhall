@@ -75,10 +75,17 @@ pub async fn ensure_user_allowed(
     db: &DatabaseConnection,
     user: &user::Model,
 ) -> Result<(), AppError> {
+    ensure_role_allowed(db, user.role_id).await
+}
+
+pub async fn ensure_role_allowed(
+    db: &DatabaseConnection,
+    role_id: Option<i32>,
+) -> Result<(), AppError> {
     if !admin_only() {
         return Ok(());
     }
-    let role = match user.role_id {
+    let role = match role_id {
         Some(id) => crate::service::find_role_by_id(db, id).await?,
         None => None,
     };
@@ -93,17 +100,13 @@ pub async fn ensure_user_allowed(
 
 /// Decode the verified ID token's payload to read the Odin `roles` claim. The
 /// caller must only call this after openidconnect has verified the token.
-pub fn id_token_roles(raw: &str) -> Vec<String> {
+pub fn id_token_roles(raw: &str) -> Option<Vec<String>> {
     use base64::Engine;
-    let Some(payload) = raw.split('.').nth(1) else {
-        return Vec::new();
-    };
-    let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload) else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
-    };
+    let payload = raw.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
+    let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
     value
         .get("roles")
         .and_then(|roles| roles.as_array())
@@ -114,7 +117,6 @@ pub fn id_token_roles(raw: &str) -> Vec<String> {
                 .map(str::to_string)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// `Domain` from `CITYHALL_COOKIE_DOMAIN` (empty: host-only) and `Secure` when
@@ -496,5 +498,21 @@ mod tests {
     async fn unknown_token_rejected() {
         let db = setup().await;
         assert!(consume_reset_token(&db, "does-not-exist").await.is_err());
+    }
+
+    #[test]
+    fn id_token_roles_is_none_without_roles_claim() {
+        use base64::Engine;
+        let encode = |payload: &str| {
+            format!(
+                "e30.{}.sig",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
+            )
+        };
+        assert_eq!(id_token_roles(&encode(r#"{"sub":"user"}"#)), None);
+        assert_eq!(
+            id_token_roles(&encode(r#"{"roles":["admin","researcher"]}"#)),
+            Some(vec!["admin".to_string(), "researcher".to_string()])
+        );
     }
 }

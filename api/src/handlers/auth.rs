@@ -271,6 +271,33 @@ mod tests {
         }
     }
 
+    struct OpenAccessGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl OpenAccessGuard {
+        fn acquire(value: &str) -> Self {
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let previous = std::env::var_os("CITYHALL_OPEN_ACCESS");
+            std::env::set_var("CITYHALL_OPEN_ACCESS", value);
+            Self {
+                _lock: lock,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for OpenAccessGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("CITYHALL_OPEN_ACCESS", value),
+                None => std::env::remove_var("CITYHALL_OPEN_ACCESS"),
+            }
+        }
+    }
+
     async fn setup() -> DatabaseConnection {
         let db = Database::connect("sqlite::memory:").await.unwrap();
         Migrator::up(&db, None).await.unwrap();
@@ -363,20 +390,8 @@ mod tests {
 
     #[tokio::test]
     async fn sso_mode_only_suspends_forced_change_for_oidc_sessions() {
-        struct OpenAccessGuard;
-        impl OpenAccessGuard {
-            fn acquire() -> Self {
-                std::env::set_var("CITYHALL_OPEN_ACCESS", "true");
-                Self
-            }
-        }
-        impl Drop for OpenAccessGuard {
-            fn drop(&mut self) {
-                std::env::remove_var("CITYHALL_OPEN_ACCESS");
-            }
-        }
         let _env = PasswordLoginEnvGuard::acquire("true");
-        let _open = OpenAccessGuard::acquire();
+        let _open = OpenAccessGuard::acquire("true");
         let db = setup().await;
         let user = service::create(&db, "admin", None, "correct horse", true, None)
             .await
@@ -436,6 +451,7 @@ mod tests {
     #[tokio::test]
     async fn providers_report_that_password_login_is_disabled() {
         let _env = PasswordLoginEnvGuard::acquire("false");
+        let _open = OpenAccessGuard::acquire("false");
         let db = setup().await;
 
         let response = crate::handlers::oidc::providers(State(db)).await.unwrap();
