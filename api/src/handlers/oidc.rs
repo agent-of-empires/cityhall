@@ -216,6 +216,12 @@ async fn complete(
             tracing::warn!("OIDC id_token verification failed: {e}");
             "ID token verification failed".to_string()
         })?;
+    if crate::auth::admin_only() {
+        let roles = crate::auth::id_token_roles(&id_token.to_string());
+        if !roles.iter().any(|role| role == "admin") {
+            return Err("admin_only".to_string());
+        }
+    }
 
     let email = claims
         .email()
@@ -224,6 +230,9 @@ async fn complete(
     let subject = claims.subject().to_string();
 
     let user = provision(db, &cfg, &email, &subject).await?;
+    crate::auth::ensure_user_allowed(db, &user)
+        .await
+        .map_err(|_| "admin_only".to_string())?;
     Ok(user.id)
 }
 
@@ -287,6 +296,8 @@ pub struct ProvidersResponse {
     pub signup: bool,
     /// Whether username/password login is enabled (drives the local form).
     pub password: bool,
+    /// True while OAuth/password login is restricted to administrators.
+    pub admin_only: bool,
 }
 
 /// `GET /api/auth/providers` — public; lets the login page decide what to show.
@@ -297,6 +308,7 @@ pub async fn providers(
         oidc: oidc::resolve(&db).await?.is_some(),
         signup: service::signup_enabled(&db).await?,
         password: crate::auth::password_login_enabled(),
+        admin_only: crate::auth::admin_only(),
     }))
 }
 

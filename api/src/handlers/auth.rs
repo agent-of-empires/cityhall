@@ -363,7 +363,20 @@ mod tests {
 
     #[tokio::test]
     async fn sso_mode_only_suspends_forced_change_for_oidc_sessions() {
+        struct OpenAccessGuard;
+        impl OpenAccessGuard {
+            fn acquire() -> Self {
+                std::env::set_var("CITYHALL_OPEN_ACCESS", "true");
+                Self
+            }
+        }
+        impl Drop for OpenAccessGuard {
+            fn drop(&mut self) {
+                std::env::remove_var("CITYHALL_OPEN_ACCESS");
+            }
+        }
         let _env = PasswordLoginEnvGuard::acquire("true");
+        let _open = OpenAccessGuard::acquire();
         let db = setup().await;
         let user = service::create(&db, "admin", None, "correct horse", true, None)
             .await
@@ -428,7 +441,7 @@ mod tests {
         let response = crate::handlers::oidc::providers(State(db)).await.unwrap();
         assert_eq!(
             serde_json::to_value(response.0).unwrap(),
-            serde_json::json!({"oidc": false, "signup": false, "password": false})
+            serde_json::json!({"oidc": false, "signup": false, "password": false, "admin_only": true})
         );
     }
 }

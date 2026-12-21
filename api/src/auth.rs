@@ -48,6 +48,75 @@ pub fn password_login_enabled() -> bool {
     }
 }
 
+/// Parse a server-side boolean feature flag from the environment.
+pub fn env_bool(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" | "" => false,
+            _ => default,
+        },
+        Err(_) => default,
+    }
+}
+
+/// City Hall OAuth/Quick Submit open-access flag. Default false means the
+/// deployment is admin-only.
+pub fn open_access() -> bool {
+    env_bool("CITYHALL_OPEN_ACCESS", false)
+}
+
+pub fn admin_only() -> bool {
+    !open_access()
+}
+
+/// Reject non-admin accounts while the deployment is in admin-only pilot mode.
+pub async fn ensure_user_allowed(
+    db: &DatabaseConnection,
+    user: &user::Model,
+) -> Result<(), AppError> {
+    if !admin_only() {
+        return Ok(());
+    }
+    let role = match user.role_id {
+        Some(id) => crate::service::find_role_by_id(db, id).await?,
+        None => None,
+    };
+    if Perms::from_role(role.as_ref()).is_admin() {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "City Hall is limited to administrators",
+        ))
+    }
+}
+
+/// Decode the verified ID token's payload to read the Odin `roles` claim. The
+/// caller must only call this after openidconnect has verified the token.
+pub fn id_token_roles(raw: &str) -> Vec<String> {
+    use base64::Engine;
+    let Some(payload) = raw.split('.').nth(1) else {
+        return Vec::new();
+    };
+    let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Vec::new();
+    };
+    value
+        .get("roles")
+        .and_then(|roles| roles.as_array())
+        .map(|roles| {
+            roles
+                .iter()
+                .filter_map(|r| r.as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// `Domain` from `CITYHALL_COOKIE_DOMAIN` (empty: host-only) and `Secure` when
 /// `CITYHALL_BASE_URL` is https. Set and clear must share these.
 fn cookie_scope() -> (String, bool) {
@@ -307,11 +376,19 @@ where
             Some(id) => role::Entity::find_by_id(id).one(db).await?,
             None => None,
         };
+        let perms = Perms::from_role(role.as_ref());
+        let auth_method = SessionAuthMethod::from_stored(&session.auth_method);
+        if admin_only() && auth_method == SessionAuthMethod::Oidc && !perms.is_admin() {
+            let _ = delete_session(db, &token).await;
+            return Err(AppError::Forbidden(
+                "City Hall is limited to administrators",
+            ));
+        }
 
         Ok(AuthUser {
             user,
-            perms: Perms::from_role(role.as_ref()),
-            auth_method: SessionAuthMethod::from_stored(&session.auth_method),
+            perms,
+            auth_method,
         })
     }
 }

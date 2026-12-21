@@ -8,10 +8,16 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
   const [params] = useSearchParams();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(params.get("error"));
+  const initialError = params.get("error");
+  const [error, setError] = useState<string | null>(
+    initialError === "admin_only"
+      ? "Sign-in is limited to administrators while this deployment is in pilot mode."
+      : initialError,
+  );
   const [busy, setBusy] = useState(false);
   const [ssoEnabled, setSsoEnabled] = useState(false);
   const [signupEnabled, setSignupEnabled] = useState(false);
+  const [adminOnly, setAdminOnly] = useState(false);
   const [passwordEnabled, setPasswordEnabled] = useState(false);
   const [providersLoaded, setProvidersLoaded] = useState(false);
   const [providersFailed, setProvidersFailed] = useState(false);
@@ -28,6 +34,7 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
         setSsoEnabled(p.oidc);
         setSignupEnabled(p.signup);
         setPasswordEnabled(p.password);
+        setAdminOnly(!!p.admin_only);
       })
       // Keep the local form usable if discovery is unavailable, but never
       // flash it while an SSO-only deployment's providers are loading. The
@@ -67,6 +74,11 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
         <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-text-bright">Sign in</h1>
         <p className="text-sm text-text-dim">The control plane for your team's aoe workspaces.</p>
       </div>
+      {adminOnly && (
+        <div className="rounded border border-border-soft bg-surface-2 px-3 py-2 text-[12.5px] text-text-dim">
+          This deployment is in admin-only pilot mode. Only administrators can sign in.
+        </div>
+      )}
       {!providersLoaded && <p className="text-sm text-text-dim">Loading sign-in options...</p>}
       {providersFailed && (
         <div className="flex flex-col gap-2">
