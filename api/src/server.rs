@@ -15,7 +15,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::error::AppError;
 use crate::handlers::{
-    agent_credentials, auth, branding, dashboard, environments, oidc, roles, settings, setup,
+    agent_credentials, auth, branding, dashboard, environments, oidc, quick_submit, roles, settings, setup,
     shared_access, signup, users, workspace_config, workspaces,
 };
 use crate::mailer::base_url;
@@ -44,6 +44,11 @@ pub fn api_router(state: AppState) -> Router {
         .route("/auth/providers", get(oidc::providers))
         .route("/auth/oidc/login", get(oidc::login))
         .route("/auth/oidc/callback", get(oidc::callback))
+        .route("/quick-submit/sessions", get(quick_submit::list_sessions))
+        .route(
+            "/quick-submit/sessions/{session_id}/trace",
+            get(quick_submit::session_trace),
+        )
         .route("/auth/register", post(signup::register))
         .route("/auth/verify-email", post(signup::verify_email))
         .route("/users", get(users::list).post(users::create))

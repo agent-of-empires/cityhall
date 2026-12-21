@@ -4,6 +4,7 @@ pub mod branding;
 pub mod dashboard;
 pub mod environments;
 pub mod oidc;
+pub mod quick_submit;
 pub mod roles;
 pub mod settings;
 pub mod setup;
