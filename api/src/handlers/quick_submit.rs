@@ -99,12 +99,10 @@ async fn authorize(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppE
         .filter(|value| !value.is_empty())
         .ok_or(AppError::Unauthorized)?;
     let claims = verify_token(state, raw).await?;
-    if admin_only() {
-        if let Some(roles) = claims.roles.as_deref() {
-            if !roles_claim_allows_admin(roles, oidc_admin_role().as_deref()) {
-                return Err(AppError::Forbidden("admin only"));
-            }
-        }
+    if admin_only()
+        && !roles_claim_allows_admin(claims.roles.as_deref(), oidc_admin_role().as_deref())
+    {
+        return Err(AppError::Forbidden("admin only"));
     }
     let user = match crate::service::find_by_oidc_subject(&state.db, &claims.sub).await? {
         Some(user) => user,
@@ -443,7 +441,9 @@ mod tests {
     #[test]
     fn service_roles_claim_uses_configured_admin_role() {
         let member = vec!["member".to_string()];
-        assert!(!roles_claim_allows_admin(&member, Some("admin")));
-        assert!(roles_claim_allows_admin(&member, None));
+        assert!(!roles_claim_allows_admin(Some(&member), Some("admin")));
+        assert!(!roles_claim_allows_admin(None, Some("admin")));
+        assert!(!roles_claim_allows_admin(Some(&[]), Some("admin")));
+        assert!(roles_claim_allows_admin(None, None));
     }
 }
