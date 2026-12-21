@@ -27,7 +27,7 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `OIDC_CLIENT_SECRET` | _(unset)_                  | OIDC client secret (omit for public clients).       |
 | `OIDC_SCOPES`   | `openid email profile`           | Space-separated scopes to request.                  |
 | `OIDC_ALLOWED_DOMAINS` | _(any)_                   | Comma-separated email domains allowed to auto-provision. |
-| `CITYHALL_OIDC_ADMIN_ROLE` | `admin`              | Role required from the ID token `roles` claim in admin-only mode (Odin's `admin` by default). Override for another provider's admin role; empty disables the claim check and relies on the local City Hall admin role. |
+| `CITYHALL_OIDC_ADMIN_ROLE` | _(disabled)_         | Role required from the ID token `roles` claim in admin-only mode. Set to `admin` for Odin (the 0DIN chart does this); override for another provider's admin role. Unset or empty disables the claim check and relies on the local City Hall admin role. |
 | `WORKSPACE_PROXY_BIND_ADDR` | `127.0.0.1:3001`     | Workspace proxy listener (see [Workspaces](workspaces.md)). |
 | `WORKSPACE_PROXY_PUBLIC_ORIGIN` | _(derived)_      | Public origin of the workspace proxy behind a reverse proxy. |
 | `WORKSPACE_BACKEND` | `docker`                     | Workspace backend: `docker`, `kubernetes`, or `process`. |

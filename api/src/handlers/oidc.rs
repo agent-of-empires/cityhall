@@ -534,14 +534,15 @@ mod tests {
     }
 
     #[test]
-    fn admin_role_config_defaults_to_odin_admin_and_can_disable() {
-        assert_eq!(
-            crate::auth::oidc_admin_role_from(None),
-            Some("admin".to_string())
-        );
+    fn admin_role_config_is_off_by_default_and_can_name_a_role() {
+        assert_eq!(crate::auth::oidc_admin_role_from(None), None);
         assert_eq!(
             crate::auth::oidc_admin_role_from(Some("  ".to_string())),
             None
+        );
+        assert_eq!(
+            crate::auth::oidc_admin_role_from(Some(" admin ".to_string())),
+            Some("admin".to_string())
         );
         assert_eq!(
             crate::auth::oidc_admin_role_from(Some(" owner ".to_string())),
