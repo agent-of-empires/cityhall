@@ -70,6 +70,30 @@ pub fn admin_only() -> bool {
     !open_access()
 }
 
+/// Role accepted from the ID token `roles` claim in admin-only mode. Defaults
+/// to Odin's `admin`; a different provider can override it, and an empty value
+/// disables the claim check while the local City Hall admin check still runs.
+pub fn oidc_admin_role() -> Option<String> {
+    oidc_admin_role_from(std::env::var("CITYHALL_OIDC_ADMIN_ROLE").ok())
+}
+
+pub fn oidc_admin_role_from(value: Option<String>) -> Option<String> {
+    match value {
+        Some(value) => {
+            let role = value.trim();
+            (!role.is_empty()).then(|| role.to_string())
+        }
+        None => Some("admin".to_string()),
+    }
+}
+
+pub fn roles_claim_allows_admin(roles: &[String], admin_role: Option<&str>) -> bool {
+    match admin_role {
+        Some(role) => roles.iter().any(|candidate| candidate == role),
+        None => true,
+    }
+}
+
 /// Reject non-admin accounts while the deployment is in admin-only pilot mode.
 pub async fn ensure_user_allowed(
     db: &DatabaseConnection,

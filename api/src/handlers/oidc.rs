@@ -218,7 +218,10 @@ async fn complete(
         })?;
     if crate::auth::admin_only() {
         if let Some(roles) = crate::auth::id_token_roles(&id_token.to_string()) {
-            if !roles.iter().any(|role| role == "admin") {
+            if !crate::auth::roles_claim_allows_admin(
+                &roles,
+                crate::auth::oidc_admin_role().as_deref(),
+            ) {
                 return Err("admin_only".to_string());
             }
         }
@@ -512,6 +515,37 @@ mod tests {
         assert_eq!(
             login_error(AppError::Internal("database unavailable")),
             "account lookup failed"
+        );
+    }
+
+    #[test]
+    fn roles_claim_check_is_configurable_for_generic_providers() {
+        let member = vec!["member".to_string()];
+        let admin = vec!["admin".to_string()];
+        let owner = vec!["owner".to_string()];
+
+        assert!(crate::auth::roles_claim_allows_admin(&admin, Some("admin")));
+        assert!(!crate::auth::roles_claim_allows_admin(
+            &member,
+            Some("admin")
+        ));
+        assert!(crate::auth::roles_claim_allows_admin(&member, None));
+        assert!(crate::auth::roles_claim_allows_admin(&owner, Some("owner")));
+    }
+
+    #[test]
+    fn admin_role_config_defaults_to_odin_admin_and_can_disable() {
+        assert_eq!(
+            crate::auth::oidc_admin_role_from(None),
+            Some("admin".to_string())
+        );
+        assert_eq!(
+            crate::auth::oidc_admin_role_from(Some("  ".to_string())),
+            None
+        );
+        assert_eq!(
+            crate::auth::oidc_admin_role_from(Some(" owner ".to_string())),
+            Some("owner".to_string())
         );
     }
 }
