@@ -45,7 +45,9 @@ function brandFontFaces(branding: Branding): string[] {
   const add = (family: string, url: string | null) => {
     if (!url) return;
     const escapedFamily = family.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    faces.push(`@font-face{font-family:"${escapedFamily}";src:url("${url}");font-display:swap;}`);
+    faces.push(
+      `@font-face{font-family:"${escapedFamily}";font-weight:100 900;font-style:normal;src:url("${url}");font-display:swap;}`,
+    );
   };
   add(branding.font_family, branding.font_url);
   add(branding.heading_font_family, branding.heading_font_url);

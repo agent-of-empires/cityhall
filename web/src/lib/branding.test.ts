@@ -61,10 +61,10 @@ describe("applyBranding", () => {
 
     expect(state.appended?.id).toBe("cityhall-brand-fonts");
     expect(state.appended?.textContent).toContain(
-      '@font-face{font-family:"Mozilla Text";src:url("/fonts/text.woff2");font-display:swap;}',
+      '@font-face{font-family:"Mozilla Text";font-weight:100 900;font-style:normal;src:url("/fonts/text.woff2");font-display:swap;}',
     );
     expect(state.appended?.textContent).toContain(
-      '@font-face{font-family:"Mozilla Headline";src:url("/fonts/headline.woff2");font-display:swap;}',
+      '@font-face{font-family:"Mozilla Headline";font-weight:100 900;font-style:normal;src:url("/fonts/headline.woff2");font-display:swap;}',
     );
   });
 
