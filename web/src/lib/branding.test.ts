@@ -8,6 +8,10 @@ describe("applyBranding", () => {
     accent_color: "#0d9488",
     accent_hover_color: "#14b8a6",
     accent_bright_color: "#5eead4",
+    font_family: "Mozilla Text",
+    font_url: "/fonts/text.woff2",
+    heading_font_family: "Mozilla Headline",
+    heading_font_url: "/fonts/headline.woff2",
     support_url: null,
     show_attribution: false,
   };
@@ -31,6 +35,37 @@ describe("applyBranding", () => {
     expect(props.get("--color-accent-bright")).toBe("#5eead4");
     expect(props.get("--color-link")).toBe("#5eead4");
     expect(props.get("--color-accent-soft")).toContain("#0d9488");
+    expect(props.get("--font-sans")).toContain('"Mozilla Text"');
+    expect(props.get("--font-heading")).toContain('"Mozilla Headline"');
+  });
+
+  it("injects @font-face rules for configured web fonts", () => {
+    const props = new Map<string, string>();
+    const state: { appended: { id: string; textContent: string } | null } = { appended: null };
+    const doc = {
+      title: "",
+      documentElement: {
+        style: { setProperty: (key: string, value: string) => props.set(key, value) },
+      },
+      getElementById: () => null,
+      createElement: () => ({ id: "", textContent: "", remove: () => {} }),
+      head: {
+        appendChild: (node: { id: string; textContent: string }) => {
+          state.appended = node;
+          return node;
+        },
+      },
+    } as unknown as Document;
+
+    applyBranding(branding, doc);
+
+    expect(state.appended?.id).toBe("cityhall-brand-fonts");
+    expect(state.appended?.textContent).toContain(
+      '@font-face{font-family:"Mozilla Text";src:url("/fonts/text.woff2");font-display:swap;}',
+    );
+    expect(state.appended?.textContent).toContain(
+      '@font-face{font-family:"Mozilla Headline";src:url("/fonts/headline.woff2");font-display:swap;}',
+    );
   });
 
   it("picks a legible text color for accent fills", () => {

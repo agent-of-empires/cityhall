@@ -45,6 +45,10 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `CITYHALL_BRAND_ACCENT` | `#d08609`                 | Primary accent color (`#rgb` or `#rrggbb`).         |
 | `CITYHALL_BRAND_ACCENT_HOVER` | derived             | Optional accent hover color; derived from the accent when unset. |
 | `CITYHALL_BRAND_ACCENT_BRIGHT` | derived            | Optional bright accent/link color; derived from the accent when unset. |
+| `CITYHALL_BRAND_FONT_FAMILY` | `Geist Sans`             | Body/UI CSS font family name.                       |
+| `CITYHALL_BRAND_FONT_URL` | _(unset)_                  | Optional web font URL (site path or http(s)) to load for the body font family. |
+| `CITYHALL_BRAND_HEADING_FONT_FAMILY` | _(body font)_     | Optional heading CSS font family name (defaults to the body font). |
+| `CITYHALL_BRAND_HEADING_FONT_URL` | _(unset)_          | Optional web font URL to load for the heading font family. |
 | `CITYHALL_BRAND_SUPPORT_URL` | _(unset)_           | Optional http(s) support link shown in the footer.  |
 | `CITYHALL_BRAND_SHOW_ATTRIBUTION` | `true`        | Set to `false` to hide the default "Built with City Hall" footer link for a fully white-labeled deployment. |
 
@@ -94,9 +98,19 @@ override them:
 CITYHALL_BRAND_NAME="Odin"
 CITYHALL_BRAND_LOGO_URL="https://cdn.example.com/odin.svg"
 CITYHALL_BRAND_ACCENT="#0d9488"
+CITYHALL_BRAND_FONT_FAMILY="Mozilla Text"
+CITYHALL_BRAND_FONT_URL="https://static.example.com/MozillaText-Variable.woff2"
+CITYHALL_BRAND_HEADING_FONT_FAMILY="Mozilla Headline"
+CITYHALL_BRAND_HEADING_FONT_URL="https://static.example.com/MozillaHeadline-Variable.woff2"
 CITYHALL_BRAND_SUPPORT_URL="https://support.example.com"
 CITYHALL_BRAND_SHOW_ATTRIBUTION=false
 ```
+
+Custom web fonts are registered with `@font-face` at runtime from the configured
+URL. Font URLs may be site-local paths (served from `STATIC_DIR`) or http(s)
+URLs; cross-origin font hosts must send CORS headers. The logo URL accepts a
+site-local path or an http(s) URL, and its aspect ratio is preserved when wide
+wordmarks are used.
 
 The accent palette is `CITYHALL_BRAND_ACCENT` plus optional
 `CITYHALL_BRAND_ACCENT_HOVER` and `CITYHALL_BRAND_ACCENT_BRIGHT`. When only the

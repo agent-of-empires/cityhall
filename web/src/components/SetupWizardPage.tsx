@@ -480,7 +480,7 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
         <BrandMark
           suffix=" setup"
           className="px-[22px] pb-5 max-md:px-4 max-md:pb-0"
-          imgClassName="h-[22px] w-[22px]"
+          imgClassName="h-[22px] w-auto max-w-[150px] object-contain"
           textClassName="text-sm font-semibold text-text-bright max-md:text-base"
         />
         {/* On a phone the rail has no room for the names. */}

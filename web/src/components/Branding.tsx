@@ -41,7 +41,7 @@ export function BrandingProvider({ children, initial }: { children: ReactNode; i
 export function BrandMark({
   suffix = "",
   className,
-  imgClassName = "h-[21px] w-[21px]",
+  imgClassName = "h-[21px] w-auto max-w-[150px] object-contain",
   textClassName = "text-base font-semibold text-text-bright",
 }: {
   suffix?: string;

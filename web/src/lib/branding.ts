@@ -5,6 +5,10 @@ export interface Branding {
   accent_color: string;
   accent_hover_color: string;
   accent_bright_color: string;
+  font_family: string;
+  font_url: string | null;
+  heading_font_family: string;
+  heading_font_url: string | null;
   support_url: string | null;
   show_attribution: boolean;
 }
@@ -16,13 +20,39 @@ export const DEFAULT_BRANDING: Branding = {
   accent_color: "#d08609",
   accent_hover_color: "#f59e0b",
   accent_bright_color: "#f7b13c",
+  font_family: "Geist Sans",
+  font_url: null,
+  heading_font_family: "Geist Sans",
+  heading_font_url: null,
   support_url: null,
   show_attribution: true,
 };
 
 export const ATTRIBUTION_URL = "https://github.com/agent-of-empires/cityhall";
 
-/** Applies the configured title and accent palette to the live document. */
+const BRAND_FONT_STYLE_ID = "cityhall-brand-fonts";
+
+function fontStack(family: string): string {
+  const escaped = family.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return escaped === "Geist Sans"
+    ? '"Geist Sans", system-ui, -apple-system, sans-serif'
+    : `"${escaped}", "Geist Sans", system-ui, -apple-system, sans-serif`;
+}
+
+/** Registers the operator's web fonts and returns the linked @font-face CSS. */
+function brandFontFaces(branding: Branding): string[] {
+  const faces: string[] = [];
+  const add = (family: string, url: string | null) => {
+    if (!url) return;
+    const escapedFamily = family.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    faces.push(`@font-face{font-family:"${escapedFamily}";src:url("${url}");font-display:swap;}`);
+  };
+  add(branding.font_family, branding.font_url);
+  add(branding.heading_font_family, branding.heading_font_url);
+  return faces;
+}
+
+/** Applies the configured title, accent palette, and fonts to the live document. */
 export function applyBranding(branding: Branding, doc: Document = document): void {
   doc.title = branding.name;
   const style = doc.documentElement.style;
@@ -32,6 +62,23 @@ export function applyBranding(branding: Branding, doc: Document = document): voi
   style.setProperty("--color-accent-soft", `color-mix(in srgb, ${branding.accent_color} 15%, transparent)`);
   style.setProperty("--color-link", branding.accent_bright_color);
   style.setProperty("--color-on-accent", contrastText(branding.accent_color));
+  style.setProperty("--font-sans", fontStack(branding.font_family));
+  style.setProperty("--font-heading", fontStack(branding.heading_font_family || branding.font_family));
+
+  if (typeof doc.getElementById === "function") {
+    const faces = brandFontFaces(branding);
+    let node = doc.getElementById(BRAND_FONT_STYLE_ID);
+    if (faces.length === 0) {
+      node?.remove();
+    } else {
+      if (!node && doc.head) {
+        node = doc.createElement("style");
+        node.id = BRAND_FONT_STYLE_ID;
+        doc.head.appendChild(node);
+      }
+      if (node) node.textContent = faces.join("");
+    }
+  }
 }
 
 /** Picks black or white text for legible contrast on an accent-colored fill. */

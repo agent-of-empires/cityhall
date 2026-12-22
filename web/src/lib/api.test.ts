@@ -14,6 +14,10 @@ describe("branding", () => {
       accent_color: "#0d9488",
       accent_hover_color: "#14b8a6",
       accent_bright_color: "#5eead4",
+      font_family: "Geist Sans",
+      font_url: null,
+      heading_font_family: "Geist Sans",
+      heading_font_url: null,
       support_url: null,
       show_attribution: false,
     };

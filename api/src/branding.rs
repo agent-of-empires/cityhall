@@ -11,6 +11,7 @@ const DEFAULT_LOGO_URL: &str = "/logo.svg";
 const DEFAULT_ACCENT: &str = "#d08609";
 const DEFAULT_ACCENT_HOVER: &str = "#f59e0b";
 const DEFAULT_ACCENT_BRIGHT: &str = "#f7b13c";
+const DEFAULT_FONT_FAMILY: &str = "Geist Sans";
 
 /// Public branding configuration. `accent_*` are validated `#rrggbb` colors;
 /// `support_url` is `None` unless configured with an http(s) URL.
@@ -21,6 +22,10 @@ pub struct Branding {
     pub accent_color: String,
     pub accent_hover_color: String,
     pub accent_bright_color: String,
+    pub font_family: String,
+    pub font_url: Option<String>,
+    pub heading_font_family: String,
+    pub heading_font_url: Option<String>,
     pub support_url: Option<String>,
     pub show_attribution: bool,
 }
@@ -40,7 +45,7 @@ impl Branding {
         let name = get("CITYHALL_BRAND_NAME").unwrap_or_else(|| DEFAULT_NAME.to_string());
 
         let logo_url = match get("CITYHALL_BRAND_LOGO_URL") {
-            Some(url) => safe_logo_url(&url).unwrap_or_else(|| {
+            Some(url) => safe_asset_url(&url).unwrap_or_else(|| {
                 tracing::warn!(
                     "ignoring CITYHALL_BRAND_LOGO_URL '{url}': expected a path starting with / or an http(s) URL"
                 );
@@ -48,6 +53,43 @@ impl Branding {
             }),
             None => DEFAULT_LOGO_URL.to_string(),
         };
+
+        let font_family = match get("CITYHALL_BRAND_FONT_FAMILY") {
+            Some(raw) => sanitize_font_family(&raw).unwrap_or_else(|| {
+                tracing::warn!(
+                    "ignoring CITYHALL_BRAND_FONT_FAMILY '{raw}': expected a CSS font family name"
+                );
+                DEFAULT_FONT_FAMILY.to_string()
+            }),
+            None => DEFAULT_FONT_FAMILY.to_string(),
+        };
+        let font_url = get("CITYHALL_BRAND_FONT_URL").and_then(|raw| {
+            let safe = safe_asset_url(&raw);
+            if safe.is_none() {
+                tracing::warn!(
+                    "ignoring CITYHALL_BRAND_FONT_URL '{raw}': expected a path starting with / or an http(s) URL"
+                );
+            }
+            safe
+        });
+        let heading_font_family = match get("CITYHALL_BRAND_HEADING_FONT_FAMILY") {
+            Some(raw) => sanitize_font_family(&raw).unwrap_or_else(|| {
+                tracing::warn!(
+                    "ignoring CITYHALL_BRAND_HEADING_FONT_FAMILY '{raw}': expected a CSS font family name"
+                );
+                font_family.clone()
+            }),
+            None => font_family.clone(),
+        };
+        let heading_font_url = get("CITYHALL_BRAND_HEADING_FONT_URL").and_then(|raw| {
+            let safe = safe_asset_url(&raw);
+            if safe.is_none() {
+                tracing::warn!(
+                    "ignoring CITYHALL_BRAND_HEADING_FONT_URL '{raw}': expected a path starting with / or an http(s) URL"
+                );
+            }
+            safe
+        });
 
         // The stock accent keeps its hand-tuned companion shades when no
         // override is set. A custom accent derives hover/bright from it unless
@@ -109,6 +151,10 @@ impl Branding {
             accent_color,
             accent_hover_color,
             accent_bright_color,
+            font_family,
+            font_url,
+            heading_font_family,
+            heading_font_url,
             support_url,
             show_attribution,
         }
@@ -119,13 +165,33 @@ fn is_http_url(value: &str) -> bool {
     value.starts_with("https://") || value.starts_with("http://")
 }
 
-/// A logo may be a site-local path or a remote http(s) asset. Protocol-relative
-/// (`//host`) is rejected so it cannot silently point at another origin.
-fn safe_logo_url(value: &str) -> Option<String> {
+/// A logo or font may be a site-local path or a remote http(s) asset.
+/// Protocol-relative (`//host`) is rejected so it cannot silently point at
+/// another origin, and characters that would break out of CSS `url("...")`
+/// are refused.
+fn safe_asset_url(value: &str) -> Option<String> {
+    let chars_ok = !value
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '(' | ')' | '<' | '>'));
+    if !chars_ok {
+        return None;
+    }
     if value.starts_with('/') && !value.starts_with("//") {
         return Some(value.to_string());
     }
     is_http_url(value).then(|| value.to_string())
+}
+
+/// A plain CSS family name, safe to place inside a quoted `font-family`.
+fn sanitize_font_family(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(['"', '\'']).trim();
+    if trimmed.is_empty() || trimmed.len() > 100 {
+        return None;
+    }
+    let valid = trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'));
+    valid.then(|| trimmed.to_string())
 }
 
 fn parse_hex_color(raw: &str) -> Option<[u8; 3]> {
@@ -185,8 +251,53 @@ mod tests {
         assert_eq!(b.accent_color, "#d08609");
         assert_eq!(b.accent_hover_color, "#f59e0b");
         assert_eq!(b.accent_bright_color, "#f7b13c");
+        assert_eq!(b.font_family, "Geist Sans");
+        assert_eq!(b.font_url, None);
+        assert_eq!(b.heading_font_family, "Geist Sans");
+        assert_eq!(b.heading_font_url, None);
         assert_eq!(b.support_url, None);
         assert!(b.show_attribution);
+    }
+
+    #[test]
+    fn custom_fonts_apply_with_validation() {
+        let b = brand(&[
+            ("CITYHALL_BRAND_FONT_FAMILY", "Mozilla Text"),
+            (
+                "CITYHALL_BRAND_FONT_URL",
+                "https://static.0din.ai/assets/MozillaText-Variable.woff2",
+            ),
+            ("CITYHALL_BRAND_HEADING_FONT_FAMILY", "\"Mozilla Headline\""),
+            (
+                "CITYHALL_BRAND_HEADING_FONT_URL",
+                "https://static.0din.ai/assets/MozillaHeadline-Variable.woff2",
+            ),
+        ]);
+        assert_eq!(b.font_family, "Mozilla Text");
+        assert_eq!(
+            b.font_url.as_deref(),
+            Some("https://static.0din.ai/assets/MozillaText-Variable.woff2")
+        );
+        assert_eq!(b.heading_font_family, "Mozilla Headline");
+        assert_eq!(
+            b.heading_font_url.as_deref(),
+            Some("https://static.0din.ai/assets/MozillaHeadline-Variable.woff2")
+        );
+    }
+
+    #[test]
+    fn heading_font_defaults_to_body_font_and_invalid_css_values_are_ignored() {
+        let b = brand(&[
+            ("CITYHALL_BRAND_FONT_FAMILY", "Inter"),
+            (
+                "CITYHALL_BRAND_FONT_URL",
+                "https://x.test/f.woff2\");body{color:red}",
+            ),
+            ("CITYHALL_BRAND_HEADING_FONT_FAMILY", "Bad;Family"),
+        ]);
+        assert_eq!(b.font_family, "Inter");
+        assert_eq!(b.heading_font_family, "Inter");
+        assert_eq!(b.font_url, None);
     }
 
     #[test]
