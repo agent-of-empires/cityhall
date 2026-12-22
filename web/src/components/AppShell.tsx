@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType, type Reac
 import { NavLink, Outlet, useLocation, useOutletContext } from "react-router-dom";
 import { api, can, type Me } from "../lib/api";
 import { SETTINGS_TABS } from "../lib/settingsTabs";
+import { BrandingFooter, BrandMark } from "./Branding";
 import { backdropClass, IconButton, SectionLabel, useModalFocus } from "./ui";
 
 type NavItem = {
@@ -165,9 +166,8 @@ export function AppShell({ me, onLogout }: { me: Me; onLogout: () => Promise<voi
 
   const menu = (
     <>
-      <div className="flex h-14 shrink-0 items-center gap-2.5 px-5 max-md:h-16">
-        <img src="/logo.svg" alt="" className="h-[21px] w-[21px]" />
-        <span className="text-sm font-semibold text-text-bright max-md:text-base">CityHall</span>
+      <div className="flex h-14 shrink-0 items-center px-5 max-md:h-16">
+        <BrandMark textClassName="text-sm font-semibold text-text-bright max-md:text-base" />
       </div>
 
       <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
@@ -223,6 +223,7 @@ export function AppShell({ me, onLogout }: { me: Me; onLogout: () => Promise<voi
             <LogOut size={15} />
           </IconButton>
         </div>
+        <BrandingFooter className="mt-2 px-3" />
       </div>
     </>
   );

@@ -655,6 +655,7 @@ mod tests {
             metrics: Arc::default(),
             session_activity: Arc::default(),
             proxy_client: reqwest::Client::new(),
+            branding: crate::branding::Branding::from_env(),
         }
     }
 

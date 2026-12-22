@@ -18,6 +18,7 @@ import { parseBundle, readProjects, stringifyBundle, writeProjects, type Project
 import { docForAgents, toggleAgent } from "../lib/environments";
 import { fetchSetupInputs } from "../lib/setupInputs";
 import { SETUP_STEPS, setupSteps, type SetupInputs } from "../lib/setupProgress";
+import { BrandMark, useBranding } from "./Branding";
 import { Button, Card, ErrorText, Field, Input, Select, SectionLabel, Toggle } from "./ui";
 
 /** The admin setup wizard (#59-ish): a full-screen, seven-step walkthrough of
@@ -476,10 +477,12 @@ export function SetupWizardPage({ me, onFinish }: { me: Me; onFinish: () => void
   return (
     <div className="flex h-dvh bg-canvas text-text max-md:flex-col">
       <aside className="flex shrink-0 flex-col py-[22px] max-md:gap-2 max-md:pt-4 max-md:pb-0 md:w-[288px]">
-        <div className="flex items-center gap-2.5 px-[22px] pb-5 max-md:px-4 max-md:pb-0">
-          <img src="/logo.svg" alt="" className="h-[22px] w-[22px]" />
-          <span className="text-sm font-semibold text-text-bright max-md:text-base">CityHall setup</span>
-        </div>
+        <BrandMark
+          suffix=" setup"
+          className="px-[22px] pb-5 max-md:px-4 max-md:pb-0"
+          imgClassName="h-[22px] w-auto max-w-[150px] object-contain"
+          textClassName="text-sm font-semibold text-text-bright max-md:text-base"
+        />
         {/* On a phone the rail has no room for the names. */}
         <div className="px-4 md:hidden">
           <Select aria-label="Setup step" value={stepIndex} onChange={(e) => goToStep(Number(e.target.value))}>
@@ -699,10 +702,11 @@ function StepShell({ title, subcopy, children }: { title: string; subcopy: React
  *  /change-password screen runs before the wizard, so this step reports rather
  *  than asks. */
 function PasswordStep() {
+  const branding = useBranding();
   return (
     <StepShell
       title="Admin password"
-      subcopy="You replaced the password CityHall seeded on first launch, which mattered because it was written to the server log in plain text. You can change it again any time from the sign-in screen's password reset."
+      subcopy={`You replaced the password ${branding.name} seeded on first launch, which mattered because it was written to the server log in plain text. You can change it again any time from the sign-in screen's password reset.`}
     >
       <Card className="max-w-[400px] text-[13px] text-running">Your password has been changed.</Card>
     </StepShell>

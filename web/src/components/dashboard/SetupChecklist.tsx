@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { api, can, type Me } from "../../lib/api";
 import { fetchSetupInputs } from "../../lib/setupInputs";
 import { setupDoneCount, setupSteps, type SetupStepState } from "../../lib/setupProgress";
+import { useBranding } from "../Branding";
 import { buttonClass, Meter } from "../ui";
 
 /** Setup-progress banner: the same seven steps the wizard walks through, read
@@ -12,6 +13,7 @@ import { buttonClass, Meter } from "../ui";
  *  dismissed from here) drops off on its own. Hidden once every step is done,
  *  so a finished deployment never sees it again. */
 export function SetupChecklist({ me }: { me: Me }) {
+  const branding = useBranding();
   const [steps, setSteps] = useState<SetupStepState[] | null>(null);
   const allowed = can(me, "settings.read");
 
@@ -40,7 +42,7 @@ export function SetupChecklist({ me }: { me: Me }) {
       <div className="h-[2px] bg-gradient-to-r from-transparent via-accent to-transparent" />
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border-soft px-[18px] py-[15px]">
         <div>
-          <p className="text-[14.5px] font-semibold text-text-bright">Finish setting up CityHall</p>
+          <p className="text-[14.5px] font-semibold text-text-bright">Finish setting up {branding.name}</p>
           <p className="mt-0.5 text-[12.5px] text-text-dim">
             {doneCount} of {steps.length} done. Nothing here blocks your team.
           </p>

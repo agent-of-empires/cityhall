@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { BrandingFooter, BrandMark } from "./Branding";
 
 /**
  * Full-viewport shell shared by the six auth screens: soft glow backdrop,
@@ -13,11 +14,9 @@ export function AuthCard({ children }: { children: ReactNode }) {
       <div className="pointer-events-none absolute -top-[260px] left-1/2 h-[520px] w-[900px] -translate-x-1/2 bg-[radial-gradient(ellipse_at_center,rgba(217,119,6,0.16),transparent_62%)]" />
       <div className="pointer-events-none absolute -top-[200px] left-[32%] h-[420px] w-[620px] bg-[radial-gradient(ellipse_at_center,rgba(13,148,136,0.10),transparent_65%)]" />
       <div className="animate-fade-in relative flex w-full max-w-[var(--width-dialog)] flex-col gap-[22px] max-md:[&_a]:py-3">
-        <div className="flex items-center gap-2.5">
-          <img src="/logo.svg" alt="" className="h-[21px] w-[21px]" />
-          <span className="text-base font-semibold text-text-bright">CityHall</span>
-        </div>
+        <BrandMark />
         {children}
+        <BrandingFooter className="justify-center" />
       </div>
     </div>
   );

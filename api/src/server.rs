@@ -15,8 +15,8 @@ use tower_http::trace::TraceLayer;
 
 use crate::error::AppError;
 use crate::handlers::{
-    agent_credentials, auth, dashboard, environments, oidc, roles, settings, setup, shared_access,
-    signup, users, workspace_config, workspaces,
+    agent_credentials, auth, branding, dashboard, environments, oidc, roles, settings, setup,
+    shared_access, signup, users, workspace_config, workspaces,
 };
 use crate::mailer::base_url;
 use crate::proxy;
@@ -33,6 +33,7 @@ fn static_dir() -> PathBuf {
 pub fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/branding", get(branding::get))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
@@ -217,6 +218,7 @@ pub fn build_state(db: DatabaseConnection) -> Result<AppState, Box<dyn std::erro
         metrics: Arc::default(),
         session_activity: Arc::default(),
         proxy_client,
+        branding: crate::branding::Branding::from_env(),
     })
 }
 
@@ -336,5 +338,24 @@ mod tests {
     async fn get_is_unaffected() {
         let got = status("GET", "/health", &[("origin", "https://evil.test")]).await;
         assert_eq!(got, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn branding_is_public_and_matches_environment() {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let app = api_router(build_state(db).unwrap());
+        let req = Request::builder()
+            .uri("/branding")
+            .header("host", "cityhall.test")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let expected = serde_json::to_value(crate::branding::Branding::from_env()).unwrap();
+        assert_eq!(json, expected);
     }
 }

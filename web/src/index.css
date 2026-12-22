@@ -79,6 +79,7 @@
   --color-accent-bright: #f7b13c;
   --color-accent-hover: #f59e0b;
   --color-on-accent: #000000;
+  --color-on-accent-hover: #000000;
   --color-branch: #0d9488;
   --color-link: #f7b13c;
 
@@ -98,6 +99,7 @@
 
   /* Typography */
   --font-sans: "Geist Sans", system-ui, -apple-system, sans-serif;
+  --font-heading: "Geist Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", monospace;
 
   /* Layout */
@@ -163,6 +165,15 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--font-heading);
 }
 
 /* Thin custom scrollbars, matching the tool aesthetic. */
