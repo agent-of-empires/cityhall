@@ -24,7 +24,8 @@ export function buttonClass(variant: ButtonVariant = "default") {
     "disabled:cursor-not-allowed disabled:opacity-40",
     {
       "border-border/70 bg-surface-raised text-text hover:bg-surface-hover": variant === "default",
-      "border-transparent bg-accent font-semibold text-on-accent hover:bg-accent-hover": variant === "primary",
+      "border-transparent bg-accent font-semibold text-on-accent hover:bg-accent-hover hover:text-on-accent-hover":
+        variant === "primary",
       "border-error/30 bg-error/10 text-error hover:bg-error/20": variant === "danger",
       "border-transparent bg-transparent text-text-dim hover:bg-surface-hover hover:text-text": variant === "ghost",
       "h-auto border-none bg-transparent px-1 text-link hover:text-accent-hover": variant === "text",

@@ -6,6 +6,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("branding", () => {
+  it("fetches the public branding payload", async () => {
+    const payload = {
+      name: "Odin",
+      logo_url: "/odin.svg",
+      accent_color: "#0d9488",
+      accent_hover_color: "#14b8a6",
+      accent_bright_color: "#5eead4",
+      font_family: "Geist Sans",
+      font_url: null,
+      heading_font_family: "Geist Sans",
+      heading_font_url: null,
+      support_url: null,
+      show_attribution: false,
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.branding()).resolves.toEqual(payload);
+    expect(fetchMock).toHaveBeenCalledWith("/api/branding", expect.objectContaining({ credentials: "include" }));
+  });
+});
+
 describe("provider discovery", () => {
   it.each([
     { response: { oidc: false, signup: false }, password: true },

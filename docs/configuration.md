@@ -42,6 +42,17 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `WORKSPACE_K8S_STORAGE_CLASS` | _(cluster default)_ | Storage class for workspace PVCs. |
 | `WORKSPACE_PROCESS_DIR` | `/var/lib/cityhall/workspaces` | Data root of the process backend (per-user HOMEs, version binaries). |
 | `GITHUB_TOKEN`  | _(unset)_                        | Authenticates aoe release discovery (higher GitHub rate limit). |
+| `CITYHALL_BRAND_NAME` | `CityHall`                | Product name shown in the title, sidebar, auth cards, and setup wizard. |
+| `CITYHALL_BRAND_LOGO_URL` | `/logo.svg`             | Logo path (starting with `/`) or http(s) URL.       |
+| `CITYHALL_BRAND_ACCENT` | `#d08609`                 | Primary accent color (`#rgb` or `#rrggbb`).         |
+| `CITYHALL_BRAND_ACCENT_HOVER` | `#f59e0b` (stock) or derived | Optional accent hover color; stock amber when no primary accent is set, otherwise derived from the custom primary accent when unset. |
+| `CITYHALL_BRAND_ACCENT_BRIGHT` | `#f7b13c` (stock) or derived | Optional bright accent/link color; stock amber when no primary accent is set, otherwise derived from the custom primary accent when unset. |
+| `CITYHALL_BRAND_FONT_FAMILY` | `Geist Sans`             | Body/UI CSS font family name.                       |
+| `CITYHALL_BRAND_FONT_URL` | _(unset)_                  | Optional web font URL (site path or http(s)) to load for the body font family. |
+| `CITYHALL_BRAND_HEADING_FONT_FAMILY` | _(body font)_     | Optional heading CSS font family name (defaults to the body font). |
+| `CITYHALL_BRAND_HEADING_FONT_URL` | _(unset)_          | Optional web font URL to load for the heading font family. |
+| `CITYHALL_BRAND_SUPPORT_URL` | _(unset)_           | Optional http(s) support link shown in the footer.  |
+| `CITYHALL_BRAND_SHOW_ATTRIBUTION` | `true`        | Set to `false` to hide the default "Built with City Hall" footer link for a fully white-labeled deployment. |
 
 ## Database
 
@@ -73,6 +84,52 @@ container, point it at a mounted volume, e.g.
 connections from outside the container. `STATIC_DIR` is where the server looks
 for the built frontend (`index.html` plus assets); requests that do not match
 `/api/*` fall back to `index.html` so client-side routes resolve on refresh.
+
+## Branding and theme (white-labeling)
+
+CityHall can be white-labeled per deployment without rebuilding the frontend.
+The server exposes the effective configuration at `GET /api/branding` (public,
+no authentication), and the web bundle applies the product name, logo, accent
+palette, support link, and attribution at runtime.
+
+Defaults reproduce the stock CityHall appearance. Set any of the
+`CITYHALL_BRAND_*` variables from the [configuration table](#configuration) to
+override them:
+
+```sh
+CITYHALL_BRAND_NAME="Odin"
+CITYHALL_BRAND_LOGO_URL="https://cdn.example.com/odin.svg"
+CITYHALL_BRAND_ACCENT="#0d9488"
+CITYHALL_BRAND_FONT_FAMILY="Mozilla Text"
+CITYHALL_BRAND_FONT_URL="https://static.example.com/MozillaText-Variable.woff2"
+CITYHALL_BRAND_HEADING_FONT_FAMILY="Mozilla Headline"
+CITYHALL_BRAND_HEADING_FONT_URL="https://static.example.com/MozillaHeadline-Variable.woff2"
+CITYHALL_BRAND_SUPPORT_URL="https://support.example.com"
+CITYHALL_BRAND_SHOW_ATTRIBUTION=false
+```
+
+Custom web fonts are registered with `@font-face` at runtime from the configured
+URL. Font URLs may be site-local paths (served from `STATIC_DIR`) or http(s)
+URLs; cross-origin font hosts must send CORS headers. A heading font URL is
+ignored unless `CITYHALL_BRAND_HEADING_FONT_FAMILY` names a family distinct
+from the body font; an identical body and heading URL is registered once. The
+logo URL accepts a site-local path or an http(s) URL, and its aspect ratio is
+preserved when wide wordmarks are used. Logo requests use anonymous
+credentials (`crossOrigin="anonymous"`) so CityHall session cookies are never
+sent to an external asset host; cross-origin logo hosts must send CORS headers.
+
+The accent palette is `CITYHALL_BRAND_ACCENT` plus optional
+`CITYHALL_BRAND_ACCENT_HOVER` and `CITYHALL_BRAND_ACCENT_BRIGHT`. Leaving the
+primary accent unset keeps the hand-tuned stock shades (`#f59e0b` and
+`#f7b13c`); setting a primary accent, even to the stock value `#d08609`,
+derives the hover and bright shades from it when those overrides are unset. The
+shipped theme is dark-only, so there is no separate light-theme accent. Invalid
+colors or unsafe URLs are ignored with a startup warning in the server log and
+fall back to their defaults. Branding is resolved once at startup.
+
+The `Built with City Hall` link is shown by default; set
+`CITYHALL_BRAND_SHOW_ATTRIBUTION=false` to remove it. A configured support link
+still appears when attribution is hidden.
 
 ## Dashboard system metrics
 

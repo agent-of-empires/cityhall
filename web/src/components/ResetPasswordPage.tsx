@@ -2,10 +2,12 @@ import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { AuthCard } from "./AuthCard";
+import { useBranding } from "./Branding";
 import { Button, ErrorText, Field, Input } from "./ui";
 
 /** Sets a password from the link in a reset mail or, with `welcome`, an invite. */
 export function ResetPasswordPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
+  const branding = useBranding();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const welcome = params.has("welcome");
@@ -43,7 +45,7 @@ export function ResetPasswordPage({ onAuthed }: { onAuthed: () => Promise<void> 
   return (
     <AuthCard>
       <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-text-bright">
-        {welcome ? "Welcome to CityHall" : "Set a new password"}
+        {welcome ? `Welcome to ${branding.name}` : "Set a new password"}
       </h1>
       {done ? (
         <>

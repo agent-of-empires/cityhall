@@ -1,3 +1,5 @@
+import type { Branding } from "./branding";
+
 export interface User {
   id: number;
   username: string;
@@ -462,6 +464,7 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs?: n
 }
 
 export const api = {
+  branding: () => request<Branding>("/branding"),
   me: () => request<Me>("/auth/me"),
   login: (username: string, password: string) =>
     request<{ must_change_password: boolean }>("/auth/login", {

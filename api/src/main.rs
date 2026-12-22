@@ -2,6 +2,7 @@ mod activity;
 mod agent_credentials;
 mod agents;
 mod auth;
+mod branding;
 mod cli;
 mod crypto;
 mod db;
