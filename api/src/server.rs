@@ -218,6 +218,7 @@ pub fn build_state(db: DatabaseConnection) -> Result<AppState, Box<dyn std::erro
         metrics: Arc::default(),
         session_activity: Arc::default(),
         proxy_client,
+        branding: crate::branding::Branding::from_env(),
     })
 }
 

@@ -51,9 +51,15 @@ export function BrandMark({
 }) {
   const branding = useBranding();
   return (
-    <div className={clsx("flex items-center gap-2.5", className)}>
-      <img src={branding.logo_url} alt="" className={imgClassName} />
-      <span className={textClassName}>{branding.name + suffix}</span>
+    <div className={clsx("flex min-w-0 items-center gap-2.5", className)}>
+      <img
+        src={branding.logo_url}
+        alt=""
+        crossOrigin="anonymous"
+        referrerPolicy="no-referrer"
+        className={clsx("min-w-0", imgClassName)}
+      />
+      <span className={clsx("min-w-0 truncate", textClassName)}>{branding.name + suffix}</span>
     </div>
   );
 }

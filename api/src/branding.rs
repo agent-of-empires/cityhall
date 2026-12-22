@@ -1,4 +1,4 @@
-//! Operator branding and theme, read from environment variables at runtime.
+//! Operator branding and theme, read once from environment variables at startup.
 //!
 //! Defaults reproduce the stock CityHall look exactly. Every value is served
 //! to the web app through `GET /api/branding`, so one static bundle can be

@@ -112,7 +112,9 @@ URLs; cross-origin font hosts must send CORS headers. A heading font URL is
 ignored unless `CITYHALL_BRAND_HEADING_FONT_FAMILY` names a family distinct
 from the body font; an identical body and heading URL is registered once. The
 logo URL accepts a site-local path or an http(s) URL, and its aspect ratio is
-preserved when wide wordmarks are used.
+preserved when wide wordmarks are used. Logo requests use anonymous
+credentials (`crossOrigin="anonymous"`) so CityHall session cookies are never
+sent to an external asset host; cross-origin logo hosts must send CORS headers.
 
 The accent palette is `CITYHALL_BRAND_ACCENT` plus optional
 `CITYHALL_BRAND_ACCENT_HOVER` and `CITYHALL_BRAND_ACCENT_BRIGHT`. Leaving the
@@ -120,8 +122,8 @@ primary accent unset keeps the hand-tuned stock shades (`#f59e0b` and
 `#f7b13c`); setting a primary accent, even to the stock value `#d08609`,
 derives the hover and bright shades from it when those overrides are unset. The
 shipped theme is dark-only, so there is no separate light-theme accent. Invalid
-colors or unsafe URLs are ignored with a warning in the server log and fall
-back to their defaults when `GET /api/branding` is requested.
+colors or unsafe URLs are ignored with a startup warning in the server log and
+fall back to their defaults. Branding is resolved once at startup.
 
 The `Built with City Hall` link is shown by default; set
 `CITYHALL_BRAND_SHOW_ATTRIBUTION=false` to remove it. A configured support link

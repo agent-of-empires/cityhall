@@ -8,6 +8,7 @@ use std::time::Instant;
 use axum::extract::FromRef;
 use sea_orm::DatabaseConnection;
 
+use crate::branding::Branding;
 use crate::orchestrator::{Orchestrator, ProvisioningRegistry};
 
 #[derive(Clone)]
@@ -31,6 +32,8 @@ pub struct AppState {
     /// Client for proxied HTTP requests to workspaces (no redirects, HTTP/1.1
     /// so WebSocket upgrades tunnel through).
     pub proxy_client: reqwest::Client,
+    /// Operator branding resolved once at startup; warnings are emitted once.
+    pub branding: Branding,
 }
 
 /// Lets existing handlers keep extracting `State<DatabaseConnection>`.

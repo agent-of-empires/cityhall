@@ -52,6 +52,9 @@ describe("Branding", () => {
     const markup = withBranding(custom, <BrandMark suffix=" setup" />);
     expect(markup).toContain("Odin setup");
     expect(markup).toContain('src="https://cdn.example.test/odin.svg"');
+    expect(markup).toContain('crossorigin="anonymous"');
+    expect(markup).toContain('referrerPolicy="no-referrer"');
+    expect(markup).toContain("min-w-0 truncate");
     expect(markup).not.toContain("CityHall");
   });
 
