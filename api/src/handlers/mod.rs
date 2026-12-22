@@ -1,5 +1,6 @@
 pub mod agent_credentials;
 pub mod auth;
+pub mod branding;
 pub mod dashboard;
 pub mod environments;
 pub mod oidc;

@@ -40,6 +40,13 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `WORKSPACE_K8S_STORAGE_CLASS` | _(cluster default)_ | Storage class for workspace PVCs. |
 | `WORKSPACE_PROCESS_DIR` | `/var/lib/cityhall/workspaces` | Data root of the process backend (per-user HOMEs, version binaries). |
 | `GITHUB_TOKEN`  | _(unset)_                        | Authenticates aoe release discovery (higher GitHub rate limit). |
+| `CITYHALL_BRAND_NAME` | `CityHall`                | Product name shown in the title, sidebar, auth cards, and setup wizard. |
+| `CITYHALL_BRAND_LOGO_URL` | `/logo.svg`             | Logo path (starting with `/`) or http(s) URL.       |
+| `CITYHALL_BRAND_ACCENT` | `#d08609`                 | Primary accent color (`#rgb` or `#rrggbb`).         |
+| `CITYHALL_BRAND_ACCENT_HOVER` | derived             | Optional accent hover color; derived from the accent when unset. |
+| `CITYHALL_BRAND_ACCENT_BRIGHT` | derived            | Optional bright accent/link color; derived from the accent when unset. |
+| `CITYHALL_BRAND_SUPPORT_URL` | _(unset)_           | Optional http(s) support link shown in the footer.  |
+| `CITYHALL_BRAND_SHOW_ATTRIBUTION` | `true`        | Set to `false` to hide the default "Built with City Hall" footer link for a fully white-labeled deployment. |
 
 ## Database
 
@@ -71,6 +78,36 @@ container, point it at a mounted volume, e.g.
 connections from outside the container. `STATIC_DIR` is where the server looks
 for the built frontend (`index.html` plus assets); requests that do not match
 `/api/*` fall back to `index.html` so client-side routes resolve on refresh.
+
+## Branding and theme (white-labeling)
+
+CityHall can be white-labeled per deployment without rebuilding the frontend.
+The server exposes the effective configuration at `GET /api/branding` (public,
+no authentication), and the web bundle applies the product name, logo, accent
+palette, support link, and attribution at runtime.
+
+Defaults reproduce the stock CityHall appearance. Set any of the
+`CITYHALL_BRAND_*` variables from the [configuration table](#configuration) to
+override them:
+
+```sh
+CITYHALL_BRAND_NAME="Odin"
+CITYHALL_BRAND_LOGO_URL="https://cdn.example.com/odin.svg"
+CITYHALL_BRAND_ACCENT="#0d9488"
+CITYHALL_BRAND_SUPPORT_URL="https://support.example.com"
+CITYHALL_BRAND_SHOW_ATTRIBUTION=false
+```
+
+The accent palette is `CITYHALL_BRAND_ACCENT` plus optional
+`CITYHALL_BRAND_ACCENT_HOVER` and `CITYHALL_BRAND_ACCENT_BRIGHT`. When only the
+primary accent is set, the hover and bright shades are derived from it. The
+shipped theme is dark-only, so there is no separate light-theme accent.
+Invalid colors or unsafe URLs are ignored with a startup warning and fall back
+to their defaults.
+
+The `Built with City Hall` link is shown by default; set
+`CITYHALL_BRAND_SHOW_ATTRIBUTION=false` to remove it. A configured support link
+still appears when attribution is hidden.
 
 ## Dashboard system metrics
 
