@@ -301,7 +301,10 @@ async fn provision(
     }
     service::create_sso_user(db, &username, email, role_id, subject)
         .await
-        .map_err(|_| "could not create account".to_string())
+        .map_err(|e| match e {
+            AppError::Forbidden(_) => login_error(e),
+            _ => "could not create account".to_string(),
+        })
 }
 
 // --- Public provider discovery -------------------------------------------

@@ -6,7 +6,7 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::{Duration, Utc};
 use rand::distr::Alphanumeric;
 use rand::RngExt;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, QuerySelect, Set};
 
 use crate::entities::{password_reset_token, role, session, user};
 use crate::error::AppError;
@@ -48,22 +48,21 @@ pub fn password_login_enabled() -> bool {
     }
 }
 
-/// Parse a server-side boolean feature flag from the environment.
-pub fn env_bool(name: &str, default: bool) -> bool {
-    match std::env::var(name) {
-        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
-            "1" | "true" | "yes" | "on" => true,
-            "0" | "false" | "no" | "off" | "" => false,
-            _ => default,
-        },
-        Err(_) => default,
-    }
+/// City Hall OAuth/Quick Submit open-access flag. Defaults to true so existing
+/// deployments keep their member access; set `CITYHALL_OPEN_ACCESS=false` to
+/// put OIDC sign-in into admin-only mode.
+pub fn open_access() -> bool {
+    open_access_from(std::env::var("CITYHALL_OPEN_ACCESS").ok())
 }
 
-/// City Hall OAuth/Quick Submit open-access flag. Default false means the
-/// deployment is admin-only.
-pub fn open_access() -> bool {
-    env_bool("CITYHALL_OPEN_ACCESS", false)
+pub fn open_access_from(value: Option<String>) -> bool {
+    match value {
+        Some(value) if !value.trim().is_empty() => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        _ => true,
+    }
 }
 
 pub fn admin_only() -> bool {
@@ -108,6 +107,29 @@ pub async fn ensure_role_allowed(
         Some(id) => crate::service::find_role_by_id(db, id).await?,
         None => None,
     };
+    if Perms::from_role(role.as_ref()).is_admin() {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "City Hall is limited to administrators",
+        ))
+    }
+}
+
+/// Recheck a role inside an insert transaction while holding its row locked,
+/// so a concurrent role update cannot remove the admin wildcard between the
+/// check and the insert that assigns the role.
+pub async fn ensure_role_allowed_in_txn(
+    txn: &sea_orm::DatabaseTransaction,
+    role_id: i32,
+) -> Result<(), AppError> {
+    if !admin_only() {
+        return Ok(());
+    }
+    let role = role::Entity::find_by_id(role_id)
+        .lock_exclusive()
+        .one(txn)
+        .await?;
     if Perms::from_role(role.as_ref()).is_admin() {
         Ok(())
     } else {
@@ -402,7 +424,6 @@ where
         let perms = Perms::from_role(role.as_ref());
         let auth_method = SessionAuthMethod::from_stored(&session.auth_method);
         if admin_only() && auth_method == SessionAuthMethod::Oidc && !perms.is_admin() {
-            let _ = delete_session(db, &token).await;
             return Err(AppError::Forbidden(
                 "City Hall is limited to administrators",
             ));
@@ -519,6 +540,15 @@ mod tests {
     async fn unknown_token_rejected() {
         let db = setup().await;
         assert!(consume_reset_token(&db, "does-not-exist").await.is_err());
+    }
+
+    #[test]
+    fn open_access_defaults_to_open_and_can_be_disabled() {
+        assert!(open_access_from(None));
+        assert!(open_access_from(Some(String::new())));
+        assert!(open_access_from(Some("true".to_string())));
+        assert!(!open_access_from(Some("false".to_string())));
+        assert!(!open_access_from(Some("0".to_string())));
     }
 
     #[test]

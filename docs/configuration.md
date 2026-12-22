@@ -22,6 +22,7 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `SMTP_FROM_ADDRESS` | _(username)_                 | From address for outgoing mail.                     |
 | `SMTP_FROM_NAME` | _(unset)_                       | Display name for the from address (optional).       |
 | `AUTH_PASSWORD_LOGIN` | `true`                    | Set to `false` to hide and reject username/password login for [SSO-only deployments](#sso-only-deployments). |
+| `CITYHALL_OPEN_ACCESS` | `true`                | Set to `false` to restrict OIDC sign-in and existing OIDC sessions to local administrators ([admin-only OIDC mode](#administrator-only-oidc-mode)). Leave unset or `true` across an upgrade to keep member access and first-login provisioning. |
 | `OIDC_ISSUER`   | _(unset)_                        | OIDC issuer URL. Setting it makes SSO env-managed (see below). |
 | `OIDC_CLIENT_ID` | _(unset)_                      | OIDC client id (required when `OIDC_ISSUER` is set). |
 | `OIDC_CLIENT_SECRET` | _(unset)_                  | OIDC client secret (omit for public clients).       |
@@ -283,6 +284,26 @@ breaking account-setup links, but setting a password does not bypass the login
 restriction. The SSO-only login page omits the local registration and
 forgot-password links. The self-signup setting itself is unchanged because it
 also controls first-login SSO provisioning.
+
+### Administrator-only OIDC mode
+
+`CITYHALL_OPEN_ACCESS` defaults to `true`, so new and upgraded deployments keep
+ordinary role-based OIDC access. To run an admin-only pilot, set
+`CITYHALL_OPEN_ACCESS=false` before deploying that release; leave the variable
+unset (or `true`) on an upgrade that should preserve member access.
+
+While it is `false`:
+
+- OIDC sign-in requires the local account's role to hold the `*` wildcard
+  (`admin`, or a custom role that still has it), and existing non-admin OIDC
+  sessions are refused with `403` on API and workspace proxy requests. Sessions
+  are not deleted, so setting the flag back to `true` makes them usable again.
+- First-login SSO provisioning is refused while the configured signup default
+  role lacks the wildcard; no account is created. The role is rechecked inside
+  the insert transaction, so a concurrent role edit cannot leave an ineligible
+  account behind.
+- Password login is unchanged. Set [`CITYHALL_OIDC_ADMIN_ROLE`](#configuration)
+  as well to also require that role from the ID token's `roles` claim.
 
 ### Redirect URI
 

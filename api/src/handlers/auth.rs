@@ -449,6 +449,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sso_insert_rechecks_admin_role_and_rolls_back_when_removed() {
+        let _open = OpenAccessGuard::acquire("false");
+        let mut opts = sea_orm::ConnectOptions::new("sqlite::memory:");
+        opts.max_connections(1);
+        let db = Database::connect(opts).await.unwrap();
+        Migrator::up(&db, None).await.unwrap();
+        let role = crate::entities::role::ActiveModel {
+            name: Set("custom-admin".to_string()),
+            description: Set(None),
+            permissions: Set(crate::rbac::encode(&["*".to_string()])),
+            is_system: Set(false),
+            created_at: Set(chrono::Utc::now()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let role_id = role.id;
+        let mut active: crate::entities::role::ActiveModel = role.into();
+        active.permissions = Set(crate::rbac::encode(&[]));
+        active.update(&db).await.unwrap();
+
+        let err =
+            service::create_sso_user(&db, "new@example.com", "new@example.com", role_id, "sub-1")
+                .await
+                .unwrap_err();
+        assert!(matches!(err, AppError::Forbidden(_)));
+        assert!(service::find_by_oidc_subject(&db, "sub-1")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
     async fn providers_report_that_password_login_is_disabled() {
         let _env = PasswordLoginEnvGuard::acquire("false");
         let _open = OpenAccessGuard::acquire("false");

@@ -2,6 +2,7 @@
 
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, Set,
+    TransactionTrait,
 };
 
 use crate::auth::{hash_password, random_token};
@@ -118,9 +119,11 @@ pub async fn create_sso_user(
         role_id: Set(Some(role_id)),
         oidc_subject: Set(Some(oidc_subject.to_string())),
         ..Default::default()
-    }
-    .insert(db)
-    .await?;
+    };
+    let txn = db.begin().await?;
+    crate::auth::ensure_role_allowed_in_txn(&txn, role_id).await?;
+    let model = model.insert(&txn).await?;
+    txn.commit().await?;
     Ok(model)
 }
 

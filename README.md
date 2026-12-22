@@ -66,6 +66,15 @@ cargo run -- user delete  --username bob
 
 Omit `--password` on `create`/`passwd` to generate a random one (printed once).
 
+### Admin-only OIDC mode
+
+OIDC access is open to ordinary roles by default, including after an upgrade
+(`CITYHALL_OPEN_ACCESS` defaults to `true`). To run an admin-only pilot, set
+`CITYHALL_OPEN_ACCESS=false` **before** deploying that release: OIDC sign-in,
+existing non-admin OIDC sessions, and first-login SSO provisioning with a
+non-admin signup role are then refused until the flag is set back to `true`.
+See [SSO configuration](docs/configuration.md#administrator-only-oidc-mode).
+
 ## Docker Compose
 
 A full local stack (CityHall + Postgres + [Mailpit](https://mailpit.axllent.org/)
