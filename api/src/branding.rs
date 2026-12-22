@@ -90,6 +90,17 @@ impl Branding {
             }
             safe
         });
+        let heading_font_url = match (heading_font_url, heading_font_family == font_family) {
+            (Some(url), true) if font_url.as_deref() == Some(url.as_str()) => None,
+            (Some(url), true) => {
+                tracing::warn!(
+                    "ignoring CITYHALL_BRAND_HEADING_FONT_URL '{url}': heading family '{}' matches the body font family; set CITYHALL_BRAND_HEADING_FONT_FAMILY to a distinct family",
+                    heading_font_family
+                );
+                None
+            }
+            (url, _) => url,
+        };
 
         // The stock accent keeps its hand-tuned companion shades when no
         // override is set. A custom accent derives hover/bright from it unless
@@ -162,7 +173,8 @@ impl Branding {
 }
 
 fn is_http_url(value: &str) -> bool {
-    value.starts_with("https://") || value.starts_with("http://")
+    url::Url::parse(value)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
 }
 
 /// A logo or font may be a site-local path or a remote http(s) asset.
@@ -301,6 +313,35 @@ mod tests {
     }
 
     #[test]
+    fn heading_url_is_ignored_when_family_collides_with_body_font() {
+        let b = brand(&[
+            ("CITYHALL_BRAND_FONT_FAMILY", "Mozilla Text"),
+            ("CITYHALL_BRAND_FONT_URL", "https://x.test/text.woff2"),
+            (
+                "CITYHALL_BRAND_HEADING_FONT_URL",
+                "https://x.test/headline.woff2",
+            ),
+        ]);
+        assert_eq!(b.heading_font_family, "Mozilla Text");
+        assert_eq!(b.font_url.as_deref(), Some("https://x.test/text.woff2"));
+        assert_eq!(b.heading_font_url, None);
+    }
+
+    #[test]
+    fn identical_body_and_heading_font_urls_are_registered_once() {
+        let b = brand(&[
+            ("CITYHALL_BRAND_FONT_FAMILY", "Mozilla Text"),
+            ("CITYHALL_BRAND_FONT_URL", "https://x.test/text.woff2"),
+            (
+                "CITYHALL_BRAND_HEADING_FONT_URL",
+                "https://x.test/text.woff2",
+            ),
+        ]);
+        assert_eq!(b.font_url.as_deref(), Some("https://x.test/text.woff2"));
+        assert_eq!(b.heading_font_url, None);
+    }
+
+    #[test]
     fn operator_overrides_apply() {
         let b = brand(&[
             ("CITYHALL_BRAND_NAME", "  Odin  "),
@@ -347,6 +388,18 @@ mod tests {
         assert_eq!(b.logo_url, "/logo.svg");
         assert_eq!(b.accent_color, "#d08609");
         assert_eq!(b.accent_hover_color, "#f59e0b");
+        assert_eq!(b.support_url, None);
+    }
+
+    #[test]
+    fn malformed_http_urls_are_rejected() {
+        let b = brand(&[
+            ("CITYHALL_BRAND_LOGO_URL", "https://[broken"),
+            ("CITYHALL_BRAND_FONT_URL", "https://"),
+            ("CITYHALL_BRAND_SUPPORT_URL", "https://"),
+        ]);
+        assert_eq!(b.logo_url, "/logo.svg");
+        assert_eq!(b.font_url, None);
         assert_eq!(b.support_url, None);
     }
 

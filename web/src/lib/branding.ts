@@ -42,8 +42,10 @@ function fontStack(family: string): string {
 /** Registers the operator's web fonts and returns the linked @font-face CSS. */
 function brandFontFaces(branding: Branding): string[] {
   const faces: string[] = [];
+  const registered = new Set<string>();
   const add = (family: string, url: string | null) => {
-    if (!url) return;
+    if (!url || registered.has(family)) return;
+    registered.add(family);
     const escapedFamily = family.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     faces.push(
       `@font-face{font-family:"${escapedFamily}";font-weight:100 900;font-style:normal;src:url("${url}");font-display:swap;}`,
@@ -64,6 +66,7 @@ export function applyBranding(branding: Branding, doc: Document = document): voi
   style.setProperty("--color-accent-soft", `color-mix(in srgb, ${branding.accent_color} 15%, transparent)`);
   style.setProperty("--color-link", branding.accent_bright_color);
   style.setProperty("--color-on-accent", contrastText(branding.accent_color));
+  style.setProperty("--color-on-accent-hover", contrastText(branding.accent_hover_color));
   style.setProperty("--font-sans", fontStack(branding.font_family));
   style.setProperty("--font-heading", fontStack(branding.heading_font_family || branding.font_family));
 

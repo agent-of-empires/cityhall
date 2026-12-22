@@ -43,8 +43,8 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `CITYHALL_BRAND_NAME` | `CityHall`                | Product name shown in the title, sidebar, auth cards, and setup wizard. |
 | `CITYHALL_BRAND_LOGO_URL` | `/logo.svg`             | Logo path (starting with `/`) or http(s) URL.       |
 | `CITYHALL_BRAND_ACCENT` | `#d08609`                 | Primary accent color (`#rgb` or `#rrggbb`).         |
-| `CITYHALL_BRAND_ACCENT_HOVER` | derived             | Optional accent hover color; derived from the accent when unset. |
-| `CITYHALL_BRAND_ACCENT_BRIGHT` | derived            | Optional bright accent/link color; derived from the accent when unset. |
+| `CITYHALL_BRAND_ACCENT_HOVER` | `#f59e0b` (stock) or derived | Optional accent hover color; stock amber when no primary accent is set, otherwise derived from the custom primary accent when unset. |
+| `CITYHALL_BRAND_ACCENT_BRIGHT` | `#f7b13c` (stock) or derived | Optional bright accent/link color; stock amber when no primary accent is set, otherwise derived from the custom primary accent when unset. |
 | `CITYHALL_BRAND_FONT_FAMILY` | `Geist Sans`             | Body/UI CSS font family name.                       |
 | `CITYHALL_BRAND_FONT_URL` | _(unset)_                  | Optional web font URL (site path or http(s)) to load for the body font family. |
 | `CITYHALL_BRAND_HEADING_FONT_FAMILY` | _(body font)_     | Optional heading CSS font family name (defaults to the body font). |
@@ -108,16 +108,20 @@ CITYHALL_BRAND_SHOW_ATTRIBUTION=false
 
 Custom web fonts are registered with `@font-face` at runtime from the configured
 URL. Font URLs may be site-local paths (served from `STATIC_DIR`) or http(s)
-URLs; cross-origin font hosts must send CORS headers. The logo URL accepts a
-site-local path or an http(s) URL, and its aspect ratio is preserved when wide
-wordmarks are used.
+URLs; cross-origin font hosts must send CORS headers. A heading font URL is
+ignored unless `CITYHALL_BRAND_HEADING_FONT_FAMILY` names a family distinct
+from the body font; an identical body and heading URL is registered once. The
+logo URL accepts a site-local path or an http(s) URL, and its aspect ratio is
+preserved when wide wordmarks are used.
 
 The accent palette is `CITYHALL_BRAND_ACCENT` plus optional
-`CITYHALL_BRAND_ACCENT_HOVER` and `CITYHALL_BRAND_ACCENT_BRIGHT`. When only the
-primary accent is set, the hover and bright shades are derived from it. The
-shipped theme is dark-only, so there is no separate light-theme accent.
-Invalid colors or unsafe URLs are ignored with a startup warning and fall back
-to their defaults.
+`CITYHALL_BRAND_ACCENT_HOVER` and `CITYHALL_BRAND_ACCENT_BRIGHT`. Leaving the
+primary accent unset keeps the hand-tuned stock shades (`#f59e0b` and
+`#f7b13c`); setting a primary accent, even to the stock value `#d08609`,
+derives the hover and bright shades from it when those overrides are unset. The
+shipped theme is dark-only, so there is no separate light-theme accent. Invalid
+colors or unsafe URLs are ignored with a warning in the server log and fall
+back to their defaults when `GET /api/branding` is requested.
 
 The `Built with City Hall` link is shown by default; set
 `CITYHALL_BRAND_SHOW_ATTRIBUTION=false` to remove it. A configured support link
