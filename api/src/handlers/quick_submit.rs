@@ -216,14 +216,60 @@ async fn aoe_get(
     if !response.status().is_success() {
         return Err(AppError::Conflict("session trace is unavailable"));
     }
-    let body = response
-        .bytes()
-        .await
-        .map_err(|_| AppError::WorkspaceUnavailable("workspace response failed".into()))?;
-    if body.len() > MAX_BODY_BYTES {
-        return Err(AppError::BadRequest("workspace response is too large"));
-    }
+    let body = read_capped_body(response, MAX_BODY_BYTES).await?;
     serde_json::from_slice(&body).map_err(|_| AppError::Internal("invalid workspace response"))
+}
+
+/// Read a workspace response in chunks so an oversized body is rejected before
+/// it can be buffered past `max_bytes`.
+async fn read_capped_body(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AppError> {
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if body.len() + chunk.len() > max_bytes {
+                    return Err(AppError::BadRequest("workspace response is too large"));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => return Ok(body),
+            Err(_) => {
+                return Err(AppError::WorkspaceUnavailable(
+                    "workspace response failed".into(),
+                ))
+            }
+        }
+    }
+}
+
+enum ReplayStep {
+    Complete,
+    Next(u64),
+    Incomplete(&'static str),
+}
+
+fn replay_step(page: &Value, before: Option<u64>, page_index: usize) -> ReplayStep {
+    let has_more = page
+        .get("has_more")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !has_more {
+        return ReplayStep::Complete;
+    }
+    let lowest = page.get("lowest_seq").and_then(Value::as_u64);
+    let next = match lowest {
+        Some(seq) if Some(seq) != before => seq,
+        _ => return ReplayStep::Incomplete("session trace is incomplete: replay did not advance"),
+    };
+    if page_index + 1 == MAX_REPLAY_PAGES {
+        return ReplayStep::Incomplete(
+            "session trace is incomplete: replay exceeds the page limit",
+        );
+    }
+    ReplayStep::Next(next)
 }
 
 async fn replay_rows(
@@ -234,7 +280,7 @@ async fn replay_rows(
 ) -> Result<Vec<Value>, AppError> {
     let mut pages: Vec<Vec<Value>> = Vec::new();
     let mut before: Option<u64> = None;
-    for _ in 0..MAX_REPLAY_PAGES {
+    for page_index in 0..MAX_REPLAY_PAGES {
         let path = match before {
             Some(seq) => {
                 format!("/api/sessions/{session_id}/acp/replay?view=rows&limit=2000&before={seq}")
@@ -248,18 +294,16 @@ async fn replay_rows(
             .cloned()
             .unwrap_or_default();
         pages.push(rows);
-        let has_more = page
-            .get("has_more")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let lowest = page.get("lowest_seq").and_then(Value::as_u64);
-        if !has_more || lowest.is_none() || Some(lowest.unwrap()) == before {
-            break;
+        match replay_step(&page, before, page_index) {
+            ReplayStep::Complete => {
+                pages.reverse();
+                return Ok(pages.into_iter().flatten().collect());
+            }
+            ReplayStep::Next(seq) => before = Some(seq),
+            ReplayStep::Incomplete(message) => return Err(AppError::Conflict(message)),
         }
-        before = lowest;
     }
-    pages.reverse();
-    Ok(pages.into_iter().flatten().collect())
+    unreachable!("replay step always finishes or errors on the final page")
 }
 
 fn summarize_sessions(body: &Value) -> Vec<SessionSummary> {
@@ -383,6 +427,83 @@ fn optional_string_field(row: &Value, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::routing::get;
+    use axum::Router;
+    use jsonwebtoken::{encode, EncodingKey, Header};
+
+    async fn response_with_body(body: &'static [u8]) -> reqwest::Response {
+        let app = Router::new().route("/", get(move || async move { body }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn capped_body_accepts_the_limit_and_rejects_anything_larger() {
+        let exact = read_capped_body(response_with_body(b"1234").await, 4)
+            .await
+            .unwrap();
+        assert_eq!(exact, b"1234");
+
+        let oversized = read_capped_body(response_with_body(b"12345").await, 4).await;
+        assert!(matches!(
+            oversized,
+            Err(AppError::BadRequest("workspace response is too large"))
+        ));
+    }
+
+    #[test]
+    fn decode_has_a_jwt_crypto_provider() {
+        let claims = json!({
+            "sub": "u",
+            "aud": AUDIENCE,
+            "iss": "https://issuer.example",
+            "exp": Utc::now().timestamp() + 60,
+        });
+        let token = encode(
+            &Header::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret(b"test-secret"),
+        )
+        .unwrap();
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.set_audience(&[AUDIENCE]);
+        validation.set_issuer(&["https://issuer.example"]);
+        let decoded = decode::<ServiceClaims>(
+            &token,
+            &DecodingKey::from_secret(b"test-secret"),
+            &validation,
+        )
+        .unwrap();
+        assert_eq!(decoded.claims.sub, "u");
+    }
+
+    #[test]
+    fn replay_rejects_incomplete_traces() {
+        let complete = json!({"rows": [], "has_more": false});
+        assert!(matches!(
+            replay_step(&complete, None, 0),
+            ReplayStep::Complete
+        ));
+
+        let more = json!({"rows": [], "has_more": true, "lowest_seq": 7});
+        assert!(matches!(replay_step(&more, None, 0), ReplayStep::Next(7)));
+        assert!(matches!(
+            replay_step(&more, Some(7), 0),
+            ReplayStep::Incomplete("session trace is incomplete: replay did not advance")
+        ));
+
+        let last_page = MAX_REPLAY_PAGES - 1;
+        assert!(matches!(
+            replay_step(&more, None, last_page),
+            ReplayStep::Incomplete("session trace is incomplete: replay exceeds the page limit")
+        ));
+    }
 
     #[test]
     fn summarizes_session_model_and_agent_with_fallbacks() {

@@ -42,7 +42,7 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `WORKSPACE_K8S_STORAGE_CLASS` | _(cluster default)_ | Storage class for workspace PVCs. |
 | `WORKSPACE_PROCESS_DIR` | `/var/lib/cityhall/workspaces` | Data root of the process backend (per-user HOMEs, version binaries). |
 | `GITHUB_TOKEN`  | _(unset)_                        | Authenticates aoe release discovery (higher GitHub rate limit). |
-| `CITYHALL_BRAND_NAME` | `CityHall`                | Product name shown in the title, sidebar, auth cards, and setup wizard. |
+| `CITYHALL_BRAND_NAME` | `CityHall`                | Product name shown in the title, sidebar, auth cards, setup wizard, and SSO button. |
 | `CITYHALL_BRAND_LOGO_URL` | `/logo.svg`             | Logo path (starting with `/`) or http(s) URL.       |
 | `CITYHALL_BRAND_ACCENT` | `#d08609`                 | Primary accent color (`#rgb` or `#rrggbb`).         |
 | `CITYHALL_BRAND_ACCENT_HOVER` | `#f59e0b` (stock) or derived | Optional accent hover color; stock amber when no primary accent is set, otherwise derived from the custom primary accent when unset. |
@@ -94,7 +94,9 @@ palette, support link, and attribution at runtime.
 
 Defaults reproduce the stock CityHall appearance. Set any of the
 `CITYHALL_BRAND_*` variables from the [configuration table](#configuration) to
-override them:
+override them. The sign-in SSO button reads `Continue with <name> SSO` when
+`CITYHALL_BRAND_NAME` is customized, and the generic `Continue with SSO` when
+the stock name is kept:
 
 ```sh
 CITYHALL_BRAND_NAME="Odin"

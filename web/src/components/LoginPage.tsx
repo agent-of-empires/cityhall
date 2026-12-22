@@ -1,10 +1,18 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
+import { DEFAULT_BRANDING } from "../lib/branding";
 import { AuthCard } from "./AuthCard";
+import { useBranding } from "./Branding";
 import { Button, ErrorText, Field, Input } from "./ui";
 
+/** SSO button label: generic for the stock product, branded for white-label deployments. */
+export function ssoButtonLabel(brandName: string): string {
+  return brandName === DEFAULT_BRANDING.name ? "Continue with SSO" : `Continue with ${brandName} SSO`;
+}
+
 export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
+  const branding = useBranding();
   const [params] = useSearchParams();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -124,7 +132,7 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
             window.location.href = "/api/auth/oidc/login";
           }}
         >
-          Continue with Odin SSO
+          {ssoButtonLabel(branding.name)}
         </Button>
       )}
       {providersLoaded && !passwordEnabled && !ssoEnabled && (
