@@ -15,8 +15,8 @@ use tower_http::trace::TraceLayer;
 
 use crate::error::AppError;
 use crate::handlers::{
-    agent_credentials, auth, branding, dashboard, environments, oidc, quick_submit, roles, settings, setup,
-    shared_access, signup, users, workspace_config, workspaces,
+    agent_credentials, auth, branding, dashboard, environments, oidc, quick_submit, roles,
+    settings, setup, shared_access, signup, users, workspace_config, workspaces,
 };
 use crate::mailer::base_url;
 use crate::proxy;
