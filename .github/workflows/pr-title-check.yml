@@ -4,7 +4,8 @@ name: PR Title Check
 # PR title becomes the commit subject.
 
 on:
-  pull_request_target:
+  # GitHub blocks pull_request_target in public repos by default since 2026-12-02.
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:
