@@ -271,6 +271,33 @@ mod tests {
         }
     }
 
+    struct OpenAccessGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl OpenAccessGuard {
+        fn acquire(value: &str) -> Self {
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let previous = std::env::var_os("CITYHALL_OPEN_ACCESS");
+            std::env::set_var("CITYHALL_OPEN_ACCESS", value);
+            Self {
+                _lock: lock,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for OpenAccessGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("CITYHALL_OPEN_ACCESS", value),
+                None => std::env::remove_var("CITYHALL_OPEN_ACCESS"),
+            }
+        }
+    }
+
     async fn setup() -> DatabaseConnection {
         let db = Database::connect("sqlite::memory:").await.unwrap();
         Migrator::up(&db, None).await.unwrap();
@@ -364,6 +391,7 @@ mod tests {
     #[tokio::test]
     async fn sso_mode_only_suspends_forced_change_for_oidc_sessions() {
         let _env = PasswordLoginEnvGuard::acquire("true");
+        let _open = OpenAccessGuard::acquire("true");
         let db = setup().await;
         let user = service::create(&db, "admin", None, "correct horse", true, None)
             .await
@@ -421,14 +449,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sso_insert_rechecks_admin_role_and_rolls_back_when_removed() {
+        let _open = OpenAccessGuard::acquire("false");
+        let mut opts = sea_orm::ConnectOptions::new("sqlite::memory:");
+        opts.max_connections(1);
+        let db = Database::connect(opts).await.unwrap();
+        Migrator::up(&db, None).await.unwrap();
+        let role = crate::entities::role::ActiveModel {
+            name: Set("custom-admin".to_string()),
+            description: Set(None),
+            permissions: Set(crate::rbac::encode(&["*".to_string()])),
+            is_system: Set(false),
+            created_at: Set(chrono::Utc::now()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let role_id = role.id;
+        let mut active: crate::entities::role::ActiveModel = role.into();
+        active.permissions = Set(crate::rbac::encode(&[]));
+        active.update(&db).await.unwrap();
+
+        let err =
+            service::create_sso_user(&db, "new@example.com", "new@example.com", role_id, "sub-1")
+                .await
+                .unwrap_err();
+        assert!(matches!(err, AppError::Forbidden(_)));
+        assert!(service::find_by_oidc_subject(&db, "sub-1")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
     async fn providers_report_that_password_login_is_disabled() {
         let _env = PasswordLoginEnvGuard::acquire("false");
+        let _open = OpenAccessGuard::acquire("false");
         let db = setup().await;
 
         let response = crate::handlers::oidc::providers(State(db)).await.unwrap();
         assert_eq!(
             serde_json::to_value(response.0).unwrap(),
-            serde_json::json!({"oidc": false, "signup": false, "password": false})
+            serde_json::json!({"oidc": false, "signup": false, "password": false, "admin_only": true})
         );
     }
 }

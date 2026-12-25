@@ -90,6 +90,8 @@ export interface Providers {
   oidc: boolean;
   signup: boolean;
   password: boolean;
+  /** OAuth and password sign-in are limited to administrators. */
+  admin_only?: boolean;
 }
 
 // Backends before the password capability was introduced omit this field.

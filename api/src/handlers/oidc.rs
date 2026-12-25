@@ -216,6 +216,14 @@ async fn complete(
             tracing::warn!("OIDC id_token verification failed: {e}");
             "ID token verification failed".to_string()
         })?;
+    if crate::auth::admin_only()
+        && !crate::auth::roles_claim_allows_admin(
+            crate::auth::id_token_roles(&id_token.to_string()).as_deref(),
+            crate::auth::oidc_admin_role().as_deref(),
+        )
+    {
+        return Err("admin_only".to_string());
+    }
 
     let email = claims
         .email()
@@ -225,6 +233,16 @@ async fn complete(
 
     let user = provision(db, &cfg, &email, &subject).await?;
     Ok(user.id)
+}
+
+fn login_error(err: AppError) -> String {
+    match err {
+        AppError::Forbidden(_) => "admin_only".to_string(),
+        other => {
+            tracing::warn!("OIDC authorization check failed: {other}");
+            "account lookup failed".to_string()
+        }
+    }
 }
 
 /// Find-or-provision the local account for an OIDC identity.
@@ -241,10 +259,16 @@ async fn provision(
         .await
         .map_err(err)?
     {
+        crate::auth::ensure_user_allowed(db, &u)
+            .await
+            .map_err(login_error)?;
         return Ok(u);
     }
     // 2. Existing local account with this email: link it.
     if let Some(u) = service::find_by_email(db, email).await.map_err(err)? {
+        crate::auth::ensure_user_allowed(db, &u)
+            .await
+            .map_err(login_error)?;
         let mut active: crate::entities::user::ActiveModel = u.into();
         active.oidc_subject = Set(Some(subject.to_string()));
         return active
@@ -262,6 +286,9 @@ async fn provision(
         return Err("your email domain is not allowed to sign in".to_string());
     }
     let role_id = service::signup_role_id(db).await.map_err(err)?;
+    crate::auth::ensure_role_allowed(db, Some(role_id))
+        .await
+        .map_err(login_error)?;
 
     // Username defaults to the email; on the rare collision, add a suffix.
     let mut username = email.to_string();
@@ -274,7 +301,10 @@ async fn provision(
     }
     service::create_sso_user(db, &username, email, role_id, subject)
         .await
-        .map_err(|_| "could not create account".to_string())
+        .map_err(|e| match e {
+            AppError::Forbidden(_) => login_error(e),
+            _ => "could not create account".to_string(),
+        })
 }
 
 // --- Public provider discovery -------------------------------------------
@@ -287,6 +317,8 @@ pub struct ProvidersResponse {
     pub signup: bool,
     /// Whether username/password login is enabled (drives the local form).
     pub password: bool,
+    /// True while OAuth/password login is restricted to administrators.
+    pub admin_only: bool,
 }
 
 /// `GET /api/auth/providers` — public; lets the login page decide what to show.
@@ -297,6 +329,7 @@ pub async fn providers(
         oidc: oidc::resolve(&db).await?.is_some(),
         signup: service::signup_enabled(&db).await?,
         password: crate::auth::password_login_enabled(),
+        admin_only: crate::auth::admin_only(),
     }))
 }
 
@@ -475,5 +508,58 @@ mod tests {
         assert_eq!(cookie.http_only(), Some(true));
         assert_eq!(cookie.same_site(), Some(SameSite::Lax));
         assert_eq!(cookie.path(), Some("/"));
+    }
+
+    #[test]
+    fn login_error_maps_only_forbidden_to_admin_only() {
+        assert_eq!(login_error(AppError::Forbidden("denied")), "admin_only");
+        assert_eq!(
+            login_error(AppError::Internal("database unavailable")),
+            "account lookup failed"
+        );
+    }
+
+    #[test]
+    fn roles_claim_check_is_configurable_for_generic_providers() {
+        let member = vec!["member".to_string()];
+        let admin = vec!["admin".to_string()];
+        let owner = vec!["owner".to_string()];
+
+        assert!(crate::auth::roles_claim_allows_admin(
+            Some(&admin),
+            Some("admin")
+        ));
+        assert!(!crate::auth::roles_claim_allows_admin(
+            Some(&member),
+            Some("admin")
+        ));
+        assert!(!crate::auth::roles_claim_allows_admin(None, Some("admin")));
+        assert!(!crate::auth::roles_claim_allows_admin(
+            Some(&[]),
+            Some("admin")
+        ));
+        assert!(crate::auth::roles_claim_allows_admin(Some(&member), None));
+        assert!(crate::auth::roles_claim_allows_admin(None, None));
+        assert!(crate::auth::roles_claim_allows_admin(
+            Some(&owner),
+            Some("owner")
+        ));
+    }
+
+    #[test]
+    fn admin_role_config_is_off_by_default_and_can_name_a_role() {
+        assert_eq!(crate::auth::oidc_admin_role_from(None), None);
+        assert_eq!(
+            crate::auth::oidc_admin_role_from(Some("  ".to_string())),
+            None
+        );
+        assert_eq!(
+            crate::auth::oidc_admin_role_from(Some(" admin ".to_string())),
+            Some("admin".to_string())
+        );
+        assert_eq!(
+            crate::auth::oidc_admin_role_from(Some(" owner ".to_string())),
+            Some("owner".to_string())
+        );
     }
 }

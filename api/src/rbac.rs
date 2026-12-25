@@ -102,6 +102,10 @@ impl Perms {
         self.0.contains(WILDCARD) || self.0.contains(key)
     }
 
+    pub fn is_admin(&self) -> bool {
+        self.0.contains(WILDCARD)
+    }
+
     /// The concrete permission keys granted, expanding the wildcard to the full
     /// catalog so the frontend can gate UI with a simple membership check.
     pub fn effective_keys(&self) -> Vec<String> {
