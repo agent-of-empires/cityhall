@@ -124,7 +124,7 @@ export function LoginPage({ onAuthed }: { onAuthed: () => Promise<void> }) {
             window.location.href = "/api/auth/oidc/login";
           }}
         >
-          Continue with SSO
+          Continue with Odin SSO
         </Button>
       )}
       {providersLoaded && !passwordEnabled && !ssoEnabled && (

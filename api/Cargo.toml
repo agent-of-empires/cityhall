@@ -25,6 +25,9 @@ getrandom = "0.3"
 # upgrade tunneling (axum already pulls both transitively).
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+# rust_crypto supplies the verification provider `decode` requires; without it
+# jsonwebtoken panics when a JWT has to be verified.
+jsonwebtoken = { version = "11.1.0", features = ["rust_crypto"] }
 lettre = { version = "0.11.22", default-features = false, features = ["builder", "smtp-transport", "pool", "tokio1", "tokio1-rustls-tls", "hostname"] }
 openidconnect = { version = "4.0.1", default-features = false, features = ["reqwest"] }
 rand = "0.10.2"
