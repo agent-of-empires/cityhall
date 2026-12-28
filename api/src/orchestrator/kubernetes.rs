@@ -8,6 +8,7 @@
 //! ClusterIP Service (the stable endpoint), and one scale-to-zero Deployment
 //! with `strategy: Recreate` so at most one pod ever mounts the volume.
 
+use std::cmp::Ordering;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -148,7 +149,75 @@ impl WorkspaceResources {
     }
 }
 
-fn parse_env_quantity(name: &str, value: &Option<String>) -> Result<Option<f64>, String> {
+/// Exact non-negative decimal value: `digits * 10^exp10`, with leading and
+/// trailing zeros stripped so equal quantities compare identically.
+#[derive(Clone, Debug)]
+struct Quantity {
+    digits: String,
+    exp10: i64,
+}
+
+impl Quantity {
+    fn new(digits: String, mut exp10: i64) -> Self {
+        let trimmed = digits.trim_start_matches('0');
+        if trimmed.is_empty() {
+            return Self {
+                digits: "0".to_string(),
+                exp10: 0,
+            };
+        }
+        let mut digits = trimmed.to_string();
+        while digits.ends_with('0') {
+            digits.pop();
+            exp10 = exp10.saturating_add(1);
+        }
+        Self { digits, exp10 }
+    }
+}
+
+impl PartialEq for Quantity {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Quantity {}
+
+impl PartialOrd for Quantity {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Quantity {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let self_zero = self.digits == "0";
+        let other_zero = other.digits == "0";
+        match (self_zero, other_zero) {
+            (true, true) => return Ordering::Equal,
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            (false, false) => {}
+        }
+        let self_order = self.digits.len() as i128 + self.exp10 as i128;
+        let other_order = other.digits.len() as i128 + other.exp10 as i128;
+        match self_order.cmp(&other_order) {
+            Ordering::Equal => {
+                let len = self.digits.len().max(other.digits.len());
+                let self_digits = self.digits.bytes().chain(std::iter::repeat(b'0')).take(len);
+                let other_digits = other
+                    .digits
+                    .bytes()
+                    .chain(std::iter::repeat(b'0'))
+                    .take(len);
+                self_digits.cmp(other_digits)
+            }
+            ordering => ordering,
+        }
+    }
+}
+
+fn parse_env_quantity(name: &str, value: &Option<String>) -> Result<Option<Quantity>, String> {
     let Some(raw) = value else {
         return Ok(None);
     };
@@ -161,15 +230,15 @@ fn parse_env_quantity(name: &str, value: &Option<String>) -> Result<Option<f64>,
 }
 
 /// Parse a non-negative Kubernetes resource quantity (decimal or binary SI
-/// suffix, or decimal exponent) into a comparable value.
-fn parse_quantity(raw: &str) -> Option<f64> {
+/// suffix, or decimal exponent) into an exact comparable value.
+fn parse_quantity(raw: &str) -> Option<Quantity> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
     }
 
     for (suffix, exponent) in [
-        ("Ki", 1),
+        ("Ki", 1u32),
         ("Mi", 2),
         ("Gi", 3),
         ("Ti", 4),
@@ -177,8 +246,9 @@ fn parse_quantity(raw: &str) -> Option<f64> {
         ("Ei", 6),
     ] {
         if let Some(number) = raw.strip_suffix(suffix) {
-            let value = parse_decimal(number)? * 1024f64.powi(exponent);
-            return value.is_finite().then_some(value);
+            let (digits, exp10) = parse_decimal(number)?;
+            let digits = mul_digits(&digits, 1024u64.pow(exponent))?;
+            return Some(Quantity::new(digits, exp10));
         }
     }
 
@@ -191,46 +261,78 @@ fn parse_quantity(raw: &str) -> Option<f64> {
                 .enumerate()
                 .all(|(i, c)| c.is_ascii_digit() || (i == 0 && (c == '+' || c == '-')));
         if valid_exponent {
-            let value = parse_decimal(number)? * 10f64.powi(exponent.parse().ok()?);
-            return value.is_finite().then_some(value);
+            let (digits, exp10) = parse_decimal(number)?;
+            let exponent: i64 = exponent.parse().ok()?;
+            return Some(Quantity::new(digits, exp10.checked_add(exponent)?));
         }
     }
 
-    let (number, multiplier) = [
-        ("n", 1e-9),
-        ("u", 1e-6),
-        ("m", 1e-3),
-        ("k", 1e3),
-        ("M", 1e6),
-        ("G", 1e9),
-        ("T", 1e12),
-        ("P", 1e15),
-        ("E", 1e18),
+    let (number, multiplier_exp) = [
+        ("n", -9i64),
+        ("u", -6),
+        ("m", -3),
+        ("k", 3),
+        ("M", 6),
+        ("G", 9),
+        ("T", 12),
+        ("P", 15),
+        ("E", 18),
     ]
     .into_iter()
-    .find_map(|(suffix, multiplier)| raw.strip_suffix(suffix).map(|n| (n, multiplier)))
-    .unwrap_or((raw, 1.0));
+    .find_map(|(suffix, multiplier_exp)| {
+        raw.strip_suffix(suffix)
+            .map(|number| (number, multiplier_exp))
+    })
+    .unwrap_or((raw, 0));
 
-    let value = parse_decimal(number)? * multiplier;
-    value.is_finite().then_some(value)
+    let (digits, exp10) = parse_decimal(number)?;
+    Some(Quantity::new(digits, exp10.checked_add(multiplier_exp)?))
 }
 
-fn parse_decimal(raw: &str) -> Option<f64> {
+fn parse_decimal(raw: &str) -> Option<(String, i64)> {
+    let raw = raw.strip_prefix('+').unwrap_or(raw);
     if raw.is_empty() || raw == "." {
         return None;
     }
-    let mut dots = 0;
+    let mut digits = String::with_capacity(raw.len());
+    let mut fraction_digits = 0i64;
+    let mut seen_dot = false;
     for c in raw.chars() {
         if c == '.' {
-            dots += 1;
-            if dots > 1 {
+            if seen_dot {
                 return None;
             }
-        } else if !c.is_ascii_digit() {
+            seen_dot = true;
+        } else if c.is_ascii_digit() {
+            digits.push(c);
+            if seen_dot {
+                fraction_digits += 1;
+            }
+        } else {
             return None;
         }
     }
-    raw.parse::<f64>().ok().filter(|value| value.is_finite())
+    if digits.is_empty() {
+        return None;
+    }
+    Some((digits, -fraction_digits))
+}
+
+fn mul_digits(digits: &str, factor: u64) -> Option<String> {
+    let mut reversed = Vec::with_capacity(digits.len() + 20);
+    let mut carry: u128 = 0;
+    for byte in digits.bytes().rev() {
+        let digit = u128::from(byte.checked_sub(b'0')?);
+        let product = digit.checked_mul(u128::from(factor))?.checked_add(carry)?;
+        reversed.push(b'0' + (product % 10) as u8);
+        carry = product / 10;
+    }
+    while carry > 0 {
+        reversed.push(b'0' + (carry % 10) as u8);
+        carry /= 10;
+    }
+    reversed.reverse();
+    String::from_utf8(reversed).ok()
 }
 
 pub struct KubectlOrchestrator {
@@ -1593,6 +1695,20 @@ mod tests {
         }
         .validate()
         .is_ok());
+        assert!(WorkspaceResources {
+            cpu_request: Some("0.1m".to_string()),
+            cpu_limit: Some("100u".to_string()),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(WorkspaceResources {
+            cpu_request: Some("101u".to_string()),
+            cpu_limit: Some("0.1m".to_string()),
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
 
         let err = WorkspaceResources {
             cpu_request: Some("2GB".to_string()),
@@ -1621,6 +1737,33 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("WORKSPACE_K8S_MEMORY_REQUEST"), "{err}");
         assert!(err.contains("WORKSPACE_K8S_MEMORY_LIMIT"), "{err}");
+    }
+
+    #[test]
+    fn workspace_quantity_parser_covers_kubernetes_forms() {
+        for valid in [
+            "0", "1", "250m", "1.5", ".5", "+1", "100n", "100u", "500M", "1k", "1G", "1T", "1P",
+            "1E", "512Mi", "2Gi", "1Ti", "1Pi", "1Ei", "1e3", "1E3", "1.5e-2", "0.5Ki",
+        ] {
+            assert!(parse_quantity(valid).is_some(), "{valid} should parse");
+        }
+        for invalid in [
+            "", "abc", "m", "2GB", "-1", "-250m", "1.2.3", "1e", "1KiB", "1m2", ".",
+        ] {
+            assert!(parse_quantity(invalid).is_none(), "{invalid} should fail");
+        }
+        assert_eq!(
+            parse_quantity("0.1m").unwrap(),
+            parse_quantity("100u").unwrap()
+        );
+        assert_eq!(
+            parse_quantity("1e3").unwrap(),
+            parse_quantity("1k").unwrap()
+        );
+        assert_eq!(
+            parse_quantity("1.5Gi").unwrap(),
+            parse_quantity("1536Mi").unwrap()
+        );
     }
 
     #[test]
