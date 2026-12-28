@@ -56,12 +56,73 @@ pub fn secret_name(user_id: i32) -> String {
     format!("cityhall-workspace-u{user_id}-env")
 }
 
+/// Optional workspace pod resource quantities from the deployment env.
+/// Empty when unset, leaving the rendered Deployment unchanged.
+#[derive(Clone, Debug, Default)]
+struct WorkspaceResources {
+    cpu_request: Option<String>,
+    cpu_limit: Option<String>,
+    memory_request: Option<String>,
+    memory_limit: Option<String>,
+}
+
+impl WorkspaceResources {
+    fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let get = |name: &str| {
+            lookup(name)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            cpu_request: get("WORKSPACE_K8S_CPU_REQUEST"),
+            cpu_limit: get("WORKSPACE_K8S_CPU_LIMIT"),
+            memory_request: get("WORKSPACE_K8S_MEMORY_REQUEST"),
+            memory_limit: get("WORKSPACE_K8S_MEMORY_LIMIT"),
+        }
+    }
+
+    /// `None` when no quantity is configured, so existing manifests stay unchanged.
+    fn to_json(&self) -> Option<serde_json::Value> {
+        let mut requests = serde_json::Map::new();
+        let mut limits = serde_json::Map::new();
+        if let Some(cpu) = &self.cpu_request {
+            requests.insert("cpu".to_string(), json!(cpu));
+        }
+        if let Some(memory) = &self.memory_request {
+            requests.insert("memory".to_string(), json!(memory));
+        }
+        if let Some(cpu) = &self.cpu_limit {
+            limits.insert("cpu".to_string(), json!(cpu));
+        }
+        if let Some(memory) = &self.memory_limit {
+            limits.insert("memory".to_string(), json!(memory));
+        }
+        if requests.is_empty() && limits.is_empty() {
+            return None;
+        }
+        let mut resources = serde_json::Map::new();
+        if !requests.is_empty() {
+            resources.insert("requests".to_string(), serde_json::Value::Object(requests));
+        }
+        if !limits.is_empty() {
+            resources.insert("limits".to_string(), serde_json::Value::Object(limits));
+        }
+        Some(serde_json::Value::Object(resources))
+    }
+}
+
 pub struct KubectlOrchestrator {
     namespace: String,
     /// PVC size request, e.g. `20Gi`.
     volume_size: String,
     /// Optional PVC storage class; the cluster default when unset.
     storage_class: Option<String>,
+    /// Requests/limits applied to every workspace container, when configured.
+    resources: Option<serde_json::Value>,
 }
 
 impl KubectlOrchestrator {
@@ -85,6 +146,7 @@ impl KubectlOrchestrator {
             storage_class: std::env::var("WORKSPACE_K8S_STORAGE_CLASS")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
+            resources: WorkspaceResources::from_env().to_json(),
         }
     }
 
@@ -234,6 +296,7 @@ impl Orchestrator for KubectlOrchestrator {
             &self.volume_size,
             self.storage_class.as_deref(),
         );
+        apply_workspace_resources(&mut manifests, self.resources.as_ref());
         // Like the mode, a running pod keeps the bundle token it started with on a
         // request-driven start, so a rotation does not roll a healthy workspace.
         if let Some(fp) = live_json.as_deref().and_then(live_bundle_fingerprint) {
@@ -693,6 +756,31 @@ fn render_manifests(
         "kind": "List",
         "items": items,
     })
+}
+
+/// Apply configured resource requests/limits to every container in the
+/// workspace Deployment, including the init container (Kubernetes quota
+/// admission checks both). No-op when resources are unset.
+fn apply_workspace_resources(
+    manifests: &mut serde_json::Value,
+    resources: Option<&serde_json::Value>,
+) {
+    let Some(resources) = resources else {
+        return;
+    };
+    let Some(items) = manifests["items"].as_array_mut() else {
+        return;
+    };
+    for item in items.iter_mut().filter(|i| i["kind"] == "Deployment") {
+        let pod = &mut item["spec"]["template"]["spec"];
+        for field in ["containers", "initContainers"] {
+            if let Some(containers) = pod[field].as_array_mut() {
+                for container in containers {
+                    container["resources"] = resources.clone();
+                }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1317,6 +1405,55 @@ mod tests {
     fn manifests_pin_storage_class_when_configured() {
         let m = render_manifests(&spec(), "cityhall", "10Gi", Some("fast-ssd"));
         assert_eq!(m["items"][0]["spec"]["storageClassName"], "fast-ssd");
+    }
+
+    #[test]
+    fn configured_workspace_resources_apply_to_every_container() {
+        let resources = WorkspaceResources::from_lookup(|name| match name {
+            "WORKSPACE_K8S_CPU_REQUEST" => Some(" 250m ".to_string()),
+            "WORKSPACE_K8S_CPU_LIMIT" => Some("1".to_string()),
+            "WORKSPACE_K8S_MEMORY_REQUEST" => Some("512Mi".to_string()),
+            "WORKSPACE_K8S_MEMORY_LIMIT" => Some("2Gi".to_string()),
+            _ => None,
+        })
+        .to_json()
+        .expect("all four quantities configured");
+        assert_eq!(resources["requests"]["cpu"], "250m");
+        assert_eq!(resources["limits"]["memory"], "2Gi");
+
+        let mut manifests = render_manifests(&spec(), "cityhall", "5Gi", None);
+        apply_workspace_resources(&mut manifests, Some(&resources));
+        let dep = manifests["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "Deployment")
+            .unwrap();
+        let pod = &dep["spec"]["template"]["spec"];
+        assert_eq!(pod["containers"][0]["resources"], resources);
+        assert_eq!(pod["initContainers"][0]["resources"], resources);
+    }
+
+    #[test]
+    fn unset_workspace_resources_leave_containers_unchanged() {
+        assert!(WorkspaceResources::from_lookup(|_| None)
+            .to_json()
+            .is_none());
+        assert!(WorkspaceResources::from_lookup(|_| Some("   ".to_string()))
+            .to_json()
+            .is_none());
+
+        let mut manifests = render_manifests(&spec(), "cityhall", "5Gi", None);
+        apply_workspace_resources(&mut manifests, None);
+        let dep = manifests["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "Deployment")
+            .unwrap();
+        let pod = &dep["spec"]["template"]["spec"];
+        assert!(pod["containers"][0].get("resources").is_none());
+        assert!(pod["initContainers"][0].get("resources").is_none());
     }
 
     /// A `kubectl get deployments` list item.

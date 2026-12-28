@@ -40,6 +40,10 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `WORKSPACE_K8S_NAMESPACE` | _(pod namespace)_      | Namespace workspace objects are created in. |
 | `WORKSPACE_K8S_VOLUME_SIZE` | `20Gi`               | PVC size per workspace; it holds the whole `$HOME`. Raising it grows existing PVCs if the StorageClass has `allowVolumeExpansion` (see [Workspaces](workspaces.md#the-home-volume)). |
 | `WORKSPACE_K8S_STORAGE_CLASS` | _(cluster default)_ | Storage class for workspace PVCs. |
+| `WORKSPACE_K8S_CPU_REQUEST` | _(unset)_ | CPU request applied to every workspace container (workspace and init), e.g. `250m`. Required with the other resource settings when the namespace enforces a compute ResourceQuota. |
+| `WORKSPACE_K8S_CPU_LIMIT` | _(unset)_ | CPU limit applied to every workspace container (workspace and init), e.g. `1`. Required with the other resource settings when the namespace enforces a compute ResourceQuota. |
+| `WORKSPACE_K8S_MEMORY_REQUEST` | _(unset)_ | Memory request applied to every workspace container (workspace and init), e.g. `512Mi`. Required with the other resource settings when the namespace enforces a compute ResourceQuota. |
+| `WORKSPACE_K8S_MEMORY_LIMIT` | _(unset)_ | Memory limit applied to every workspace container (workspace and init), e.g. `2Gi`. Required with the other resource settings when the namespace enforces a compute ResourceQuota. |
 | `WORKSPACE_PROCESS_DIR` | `/var/lib/cityhall/workspaces` | Data root of the process backend (per-user HOMEs, version binaries). |
 | `GITHUB_TOKEN`  | _(unset)_                        | Authenticates aoe release discovery (higher GitHub rate limit). |
 | `CITYHALL_BRAND_NAME` | `CityHall`                | Product name shown in the title, sidebar, auth cards, and setup wizard. |
