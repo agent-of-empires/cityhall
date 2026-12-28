@@ -364,7 +364,7 @@ pub fn from_env() -> Result<(Arc<dyn Orchestrator>, Arc<ProvisioningRegistry>), 
     let backend = std::env::var("WORKSPACE_BACKEND").unwrap_or_else(|_| "docker".to_string());
     let orchestrator: Arc<dyn Orchestrator> = match backend.as_str() {
         "docker" => Arc::new(docker::DockerCliOrchestrator::from_env(registry.clone())),
-        "kubernetes" => Arc::new(kubernetes::KubectlOrchestrator::from_env()),
+        "kubernetes" => Arc::new(kubernetes::KubectlOrchestrator::from_env()?),
         #[cfg(unix)]
         "process" => Arc::new(process::ProcessOrchestrator::from_env(registry.clone())),
         other => {

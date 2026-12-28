@@ -58,6 +58,8 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `CITYHALL_BRAND_SUPPORT_URL` | _(unset)_           | Optional http(s) support link shown in the footer.  |
 | `CITYHALL_BRAND_SHOW_ATTRIBUTION` | `true`        | Set to `false` to hide the default "Built with City Hall" footer link for a fully white-labeled deployment. |
 
+Changing any of the four `WORKSPACE_K8S_*` resource values recreates running workspaces on their next request after a City Hall restart (the endpoint cache is empty, so `ensure_started` applies the new pod template under `Recreate`), stopping live agent sessions.
+
 ## Database
 
 CityHall uses SeaORM and supports any of its relational backends. The backend is
