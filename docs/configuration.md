@@ -40,6 +40,10 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `WORKSPACE_K8S_NAMESPACE` | _(pod namespace)_      | Namespace workspace objects are created in. |
 | `WORKSPACE_K8S_VOLUME_SIZE` | `20Gi`               | PVC size per workspace; it holds the whole `$HOME`. Raising it grows existing PVCs if the StorageClass has `allowVolumeExpansion` (see [Workspaces](workspaces.md#the-home-volume)). |
 | `WORKSPACE_K8S_STORAGE_CLASS` | _(cluster default)_ | Storage class for workspace PVCs. |
+| `WORKSPACE_K8S_CPU_REQUEST` | _(unset)_ | CPU request applied to every workspace container (workspace and init), e.g. `250m`. Set independently when the namespace's ResourceQuota tracks CPU requests and no LimitRange default supplies one. |
+| `WORKSPACE_K8S_CPU_LIMIT` | _(unset)_ | CPU limit applied to every workspace container (workspace and init), e.g. `1`. Set independently when the namespace's ResourceQuota tracks CPU limits and no LimitRange default supplies one. |
+| `WORKSPACE_K8S_MEMORY_REQUEST` | _(unset)_ | Memory request applied to every workspace container (workspace and init), e.g. `512Mi`. Set independently when the namespace's ResourceQuota tracks memory requests and no LimitRange default supplies one. |
+| `WORKSPACE_K8S_MEMORY_LIMIT` | _(unset)_ | Memory limit applied to every workspace container (workspace and init), e.g. `2Gi`. Set independently when the namespace's ResourceQuota tracks memory limits and no LimitRange default supplies one. |
 | `WORKSPACE_PROCESS_DIR` | `/var/lib/cityhall/workspaces` | Data root of the process backend (per-user HOMEs, version binaries). |
 | `GITHUB_TOKEN`  | _(unset)_                        | Authenticates aoe release discovery (higher GitHub rate limit). |
 | `CITYHALL_BRAND_NAME` | `CityHall`                | Product name shown in the title, sidebar, auth cards, and setup wizard. |
@@ -53,6 +57,8 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `CITYHALL_BRAND_HEADING_FONT_URL` | _(unset)_          | Optional web font URL to load for the heading font family. |
 | `CITYHALL_BRAND_SUPPORT_URL` | _(unset)_           | Optional http(s) support link shown in the footer.  |
 | `CITYHALL_BRAND_SHOW_ATTRIBUTION` | `true`        | Set to `false` to hide the default "Built with City Hall" footer link for a fully white-labeled deployment. |
+
+Changing any of the four `WORKSPACE_K8S_*` resource values recreates running workspaces on their next request after a City Hall restart (the endpoint cache is empty, so `ensure_started` applies the new pod template under `Recreate`), stopping live agent sessions.
 
 ## Database
 

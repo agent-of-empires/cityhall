@@ -8,6 +8,7 @@
 //! ClusterIP Service (the stable endpoint), and one scale-to-zero Deployment
 //! with `strategy: Recreate` so at most one pod ever mounts the volume.
 
+use std::cmp::Ordering;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -56,16 +57,298 @@ pub fn secret_name(user_id: i32) -> String {
     format!("cityhall-workspace-u{user_id}-env")
 }
 
+/// Optional workspace pod resource quantities from the deployment env.
+/// Empty when unset, leaving the rendered Deployment unchanged.
+#[derive(Clone, Debug, Default)]
+struct WorkspaceResources {
+    cpu_request: Option<String>,
+    cpu_limit: Option<String>,
+    memory_request: Option<String>,
+    memory_limit: Option<String>,
+}
+
+impl WorkspaceResources {
+    fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let get = |name: &str| {
+            lookup(name)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            cpu_request: get("WORKSPACE_K8S_CPU_REQUEST"),
+            cpu_limit: get("WORKSPACE_K8S_CPU_LIMIT"),
+            memory_request: get("WORKSPACE_K8S_MEMORY_REQUEST"),
+            memory_limit: get("WORKSPACE_K8S_MEMORY_LIMIT"),
+        }
+    }
+
+    /// Reject malformed quantities and requests above their limits at startup.
+    fn validate(&self) -> Result<(), String> {
+        for (resource, request_name, request, limit_name, limit) in [
+            (
+                "CPU",
+                "WORKSPACE_K8S_CPU_REQUEST",
+                &self.cpu_request,
+                "WORKSPACE_K8S_CPU_LIMIT",
+                &self.cpu_limit,
+            ),
+            (
+                "memory",
+                "WORKSPACE_K8S_MEMORY_REQUEST",
+                &self.memory_request,
+                "WORKSPACE_K8S_MEMORY_LIMIT",
+                &self.memory_limit,
+            ),
+        ] {
+            let request_value = parse_env_quantity(request_name, request)?;
+            let limit_value = parse_env_quantity(limit_name, limit)?;
+            if let (Some(request_value), Some(limit_value)) = (request_value, limit_value) {
+                if request_value > limit_value {
+                    return Err(format!(
+                        "{request_name} ({}) must not exceed {limit_name} ({}) for {resource}",
+                        request.as_deref().unwrap_or_default(),
+                        limit.as_deref().unwrap_or_default(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `None` when no quantity is configured, so existing manifests stay unchanged.
+    fn to_json(&self) -> Option<serde_json::Value> {
+        let mut requests = serde_json::Map::new();
+        let mut limits = serde_json::Map::new();
+        if let Some(cpu) = &self.cpu_request {
+            requests.insert("cpu".to_string(), json!(cpu));
+        }
+        if let Some(memory) = &self.memory_request {
+            requests.insert("memory".to_string(), json!(memory));
+        }
+        if let Some(cpu) = &self.cpu_limit {
+            limits.insert("cpu".to_string(), json!(cpu));
+        }
+        if let Some(memory) = &self.memory_limit {
+            limits.insert("memory".to_string(), json!(memory));
+        }
+        if requests.is_empty() && limits.is_empty() {
+            return None;
+        }
+        let mut resources = serde_json::Map::new();
+        if !requests.is_empty() {
+            resources.insert("requests".to_string(), serde_json::Value::Object(requests));
+        }
+        if !limits.is_empty() {
+            resources.insert("limits".to_string(), serde_json::Value::Object(limits));
+        }
+        Some(serde_json::Value::Object(resources))
+    }
+}
+
+/// Exact non-negative decimal value: `digits * 10^exp10`, with leading and
+/// trailing zeros stripped so equal quantities compare identically.
+#[derive(Clone, Debug)]
+struct Quantity {
+    digits: String,
+    exp10: i64,
+}
+
+impl Quantity {
+    fn new(digits: String, mut exp10: i64) -> Self {
+        let trimmed = digits.trim_start_matches('0');
+        if trimmed.is_empty() {
+            return Self {
+                digits: "0".to_string(),
+                exp10: 0,
+            };
+        }
+        let mut digits = trimmed.to_string();
+        while digits.ends_with('0') {
+            digits.pop();
+            exp10 = exp10.saturating_add(1);
+        }
+        Self { digits, exp10 }
+    }
+}
+
+impl PartialEq for Quantity {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Quantity {}
+
+impl PartialOrd for Quantity {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Quantity {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let self_zero = self.digits == "0";
+        let other_zero = other.digits == "0";
+        match (self_zero, other_zero) {
+            (true, true) => return Ordering::Equal,
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            (false, false) => {}
+        }
+        let self_order = self.digits.len() as i128 + self.exp10 as i128;
+        let other_order = other.digits.len() as i128 + other.exp10 as i128;
+        match self_order.cmp(&other_order) {
+            Ordering::Equal => {
+                let len = self.digits.len().max(other.digits.len());
+                let self_digits = self.digits.bytes().chain(std::iter::repeat(b'0')).take(len);
+                let other_digits = other
+                    .digits
+                    .bytes()
+                    .chain(std::iter::repeat(b'0'))
+                    .take(len);
+                self_digits.cmp(other_digits)
+            }
+            ordering => ordering,
+        }
+    }
+}
+
+fn parse_env_quantity(name: &str, value: &Option<String>) -> Result<Option<Quantity>, String> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    parse_quantity(raw).map(Some).ok_or_else(|| {
+        format!(
+            "invalid {name} '{raw}': expected a non-negative Kubernetes quantity \
+             such as 250m, 1, 512Mi, or 2Gi"
+        )
+    })
+}
+
+/// Parse a non-negative Kubernetes resource quantity (decimal or binary SI
+/// suffix, or decimal exponent) into an exact comparable value.
+fn parse_quantity(raw: &str) -> Option<Quantity> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    for (suffix, exponent) in [
+        ("Ki", 1u32),
+        ("Mi", 2),
+        ("Gi", 3),
+        ("Ti", 4),
+        ("Pi", 5),
+        ("Ei", 6),
+    ] {
+        if let Some(number) = raw.strip_suffix(suffix) {
+            let (digits, exp10) = parse_decimal(number)?;
+            let digits = mul_digits(&digits, 1024u64.pow(exponent))?;
+            return Some(Quantity::new(digits, exp10));
+        }
+    }
+
+    if let Some(idx) = raw.find(['e', 'E']) {
+        let (number, exponent) = raw.split_at(idx);
+        let exponent = &exponent[1..];
+        let valid_exponent = !exponent.is_empty()
+            && exponent
+                .chars()
+                .enumerate()
+                .all(|(i, c)| c.is_ascii_digit() || (i == 0 && (c == '+' || c == '-')));
+        if valid_exponent {
+            let (digits, exp10) = parse_decimal(number)?;
+            let exponent: i64 = exponent.parse().ok()?;
+            return Some(Quantity::new(digits, exp10.checked_add(exponent)?));
+        }
+    }
+
+    let (number, multiplier_exp) = [
+        ("n", -9i64),
+        ("u", -6),
+        ("m", -3),
+        ("k", 3),
+        ("M", 6),
+        ("G", 9),
+        ("T", 12),
+        ("P", 15),
+        ("E", 18),
+    ]
+    .into_iter()
+    .find_map(|(suffix, multiplier_exp)| {
+        raw.strip_suffix(suffix)
+            .map(|number| (number, multiplier_exp))
+    })
+    .unwrap_or((raw, 0));
+
+    let (digits, exp10) = parse_decimal(number)?;
+    Some(Quantity::new(digits, exp10.checked_add(multiplier_exp)?))
+}
+
+fn parse_decimal(raw: &str) -> Option<(String, i64)> {
+    let raw = raw.strip_prefix('+').unwrap_or(raw);
+    if raw.is_empty() || raw == "." {
+        return None;
+    }
+    let mut digits = String::with_capacity(raw.len());
+    let mut fraction_digits = 0i64;
+    let mut seen_dot = false;
+    for c in raw.chars() {
+        if c == '.' {
+            if seen_dot {
+                return None;
+            }
+            seen_dot = true;
+        } else if c.is_ascii_digit() {
+            digits.push(c);
+            if seen_dot {
+                fraction_digits += 1;
+            }
+        } else {
+            return None;
+        }
+    }
+    if digits.is_empty() {
+        return None;
+    }
+    Some((digits, -fraction_digits))
+}
+
+fn mul_digits(digits: &str, factor: u64) -> Option<String> {
+    let mut reversed = Vec::with_capacity(digits.len() + 20);
+    let mut carry: u128 = 0;
+    for byte in digits.bytes().rev() {
+        let digit = u128::from(byte.checked_sub(b'0')?);
+        let product = digit.checked_mul(u128::from(factor))?.checked_add(carry)?;
+        reversed.push(b'0' + (product % 10) as u8);
+        carry = product / 10;
+    }
+    while carry > 0 {
+        reversed.push(b'0' + (carry % 10) as u8);
+        carry /= 10;
+    }
+    reversed.reverse();
+    String::from_utf8(reversed).ok()
+}
+
 pub struct KubectlOrchestrator {
     namespace: String,
     /// PVC size request, e.g. `20Gi`.
     volume_size: String,
     /// Optional PVC storage class; the cluster default when unset.
     storage_class: Option<String>,
+    /// Requests/limits applied to every workspace container, when configured.
+    resources: Option<serde_json::Value>,
 }
 
 impl KubectlOrchestrator {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, String> {
+        let resources = WorkspaceResources::from_env();
+        resources.validate()?;
         let namespace = std::env::var("WORKSPACE_K8S_NAMESPACE")
             .ok()
             .filter(|n| !n.trim().is_empty())
@@ -76,7 +359,7 @@ impl KubectlOrchestrator {
                     .filter(|n| !n.is_empty())
             })
             .unwrap_or_else(|| "default".to_string());
-        KubectlOrchestrator {
+        Ok(KubectlOrchestrator {
             namespace,
             volume_size: std::env::var("WORKSPACE_K8S_VOLUME_SIZE")
                 .ok()
@@ -85,7 +368,8 @@ impl KubectlOrchestrator {
             storage_class: std::env::var("WORKSPACE_K8S_STORAGE_CLASS")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
-        }
+            resources: resources.to_json(),
+        })
     }
 
     /// Run kubectl (namespace pinned), returning stdout on success. NotFound
@@ -234,6 +518,7 @@ impl Orchestrator for KubectlOrchestrator {
             &self.volume_size,
             self.storage_class.as_deref(),
         );
+        apply_workspace_resources(&mut manifests, self.resources.as_ref());
         // Like the mode, a running pod keeps the bundle token it started with on a
         // request-driven start, so a rotation does not roll a healthy workspace.
         if let Some(fp) = live_json.as_deref().and_then(live_bundle_fingerprint) {
@@ -693,6 +978,31 @@ fn render_manifests(
         "kind": "List",
         "items": items,
     })
+}
+
+/// Apply configured resource requests/limits to every container in the
+/// workspace Deployment, including the init container (Kubernetes quota
+/// admission checks both). No-op when resources are unset.
+fn apply_workspace_resources(
+    manifests: &mut serde_json::Value,
+    resources: Option<&serde_json::Value>,
+) {
+    let Some(resources) = resources else {
+        return;
+    };
+    let Some(items) = manifests["items"].as_array_mut() else {
+        return;
+    };
+    for item in items.iter_mut().filter(|i| i["kind"] == "Deployment") {
+        let pod = &mut item["spec"]["template"]["spec"];
+        for field in ["containers", "initContainers"] {
+            if let Some(containers) = pod[field].as_array_mut() {
+                for container in containers {
+                    container["resources"] = resources.clone();
+                }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1294,7 +1604,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_started_refuses_old_aoe_and_a_missing_token() {
-        let orch = KubectlOrchestrator::from_env();
+        let orch = KubectlOrchestrator::from_env().expect("default workspace resources are valid");
         let old = WorkspaceSpec {
             version: "v1.17.0".to_string(),
             ..spec_with_token()
@@ -1317,6 +1627,165 @@ mod tests {
     fn manifests_pin_storage_class_when_configured() {
         let m = render_manifests(&spec(), "cityhall", "10Gi", Some("fast-ssd"));
         assert_eq!(m["items"][0]["spec"]["storageClassName"], "fast-ssd");
+    }
+
+    #[test]
+    fn configured_workspace_resources_apply_to_every_container() {
+        let resources = WorkspaceResources::from_lookup(|name| match name {
+            "WORKSPACE_K8S_CPU_REQUEST" => Some(" 250m ".to_string()),
+            "WORKSPACE_K8S_CPU_LIMIT" => Some("1".to_string()),
+            "WORKSPACE_K8S_MEMORY_REQUEST" => Some("512Mi".to_string()),
+            "WORKSPACE_K8S_MEMORY_LIMIT" => Some("2Gi".to_string()),
+            _ => None,
+        })
+        .to_json()
+        .expect("all four quantities configured");
+        assert_eq!(
+            resources,
+            json!({
+                "requests": { "cpu": "250m", "memory": "512Mi" },
+                "limits": { "cpu": "1", "memory": "2Gi" },
+            })
+        );
+
+        let mut manifests = render_manifests(&spec(), "cityhall", "5Gi", None);
+        apply_workspace_resources(&mut manifests, Some(&resources));
+        let dep = manifests["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "Deployment")
+            .unwrap();
+        let pod = &dep["spec"]["template"]["spec"];
+        assert_eq!(pod["containers"][0]["resources"], resources);
+        assert_eq!(pod["initContainers"][0]["resources"], resources);
+    }
+
+    #[test]
+    fn partial_workspace_resources_omit_unset_sections() {
+        let resources = WorkspaceResources::from_lookup(|name| match name {
+            "WORKSPACE_K8S_MEMORY_LIMIT" => Some("2Gi".to_string()),
+            _ => None,
+        })
+        .to_json()
+        .expect("memory limit configured");
+        assert_eq!(resources, json!({ "limits": { "memory": "2Gi" } }));
+        assert!(resources.get("requests").is_none());
+    }
+
+    #[test]
+    fn workspace_resources_validate_quantities_and_limits() {
+        let valid = WorkspaceResources {
+            cpu_request: Some("250m".to_string()),
+            cpu_limit: Some("1".to_string()),
+            memory_request: Some("512Mi".to_string()),
+            memory_limit: Some("2Gi".to_string()),
+        };
+        assert!(valid.validate().is_ok());
+        assert!(WorkspaceResources {
+            memory_limit: Some("2Gi".to_string()),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(WorkspaceResources {
+            cpu_request: Some("500m".to_string()),
+            cpu_limit: Some("0.5".to_string()),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(WorkspaceResources {
+            cpu_request: Some("0.1m".to_string()),
+            cpu_limit: Some("100u".to_string()),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(WorkspaceResources {
+            cpu_request: Some("101u".to_string()),
+            cpu_limit: Some("0.1m".to_string()),
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+
+        let err = WorkspaceResources {
+            cpu_request: Some("2GB".to_string()),
+            ..Default::default()
+        }
+        .validate()
+        .unwrap_err();
+        assert!(err.contains("WORKSPACE_K8S_CPU_REQUEST"), "{err}");
+
+        let err = WorkspaceResources {
+            cpu_request: Some("2".to_string()),
+            cpu_limit: Some("1".to_string()),
+            ..Default::default()
+        }
+        .validate()
+        .unwrap_err();
+        assert!(err.contains("WORKSPACE_K8S_CPU_REQUEST"), "{err}");
+        assert!(err.contains("WORKSPACE_K8S_CPU_LIMIT"), "{err}");
+
+        let err = WorkspaceResources {
+            memory_request: Some("3Gi".to_string()),
+            memory_limit: Some("2Gi".to_string()),
+            ..Default::default()
+        }
+        .validate()
+        .unwrap_err();
+        assert!(err.contains("WORKSPACE_K8S_MEMORY_REQUEST"), "{err}");
+        assert!(err.contains("WORKSPACE_K8S_MEMORY_LIMIT"), "{err}");
+    }
+
+    #[test]
+    fn workspace_quantity_parser_covers_kubernetes_forms() {
+        for valid in [
+            "0", "1", "250m", "1.5", ".5", "+1", "100n", "100u", "500M", "1k", "1G", "1T", "1P",
+            "1E", "512Mi", "2Gi", "1Ti", "1Pi", "1Ei", "1e3", "1E3", "1.5e-2", "0.5Ki",
+        ] {
+            assert!(parse_quantity(valid).is_some(), "{valid} should parse");
+        }
+        for invalid in [
+            "", "abc", "m", "2GB", "-1", "-250m", "1.2.3", "1e", "1KiB", "1m2", ".",
+        ] {
+            assert!(parse_quantity(invalid).is_none(), "{invalid} should fail");
+        }
+        assert_eq!(
+            parse_quantity("0.1m").unwrap(),
+            parse_quantity("100u").unwrap()
+        );
+        assert_eq!(
+            parse_quantity("1e3").unwrap(),
+            parse_quantity("1k").unwrap()
+        );
+        assert_eq!(
+            parse_quantity("1.5Gi").unwrap(),
+            parse_quantity("1536Mi").unwrap()
+        );
+    }
+
+    #[test]
+    fn unset_workspace_resources_leave_containers_unchanged() {
+        assert!(WorkspaceResources::from_lookup(|_| None)
+            .to_json()
+            .is_none());
+        assert!(WorkspaceResources::from_lookup(|_| Some("   ".to_string()))
+            .to_json()
+            .is_none());
+
+        let mut manifests = render_manifests(&spec(), "cityhall", "5Gi", None);
+        apply_workspace_resources(&mut manifests, None);
+        let dep = manifests["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "Deployment")
+            .unwrap();
+        let pod = &dep["spec"]["template"]["spec"];
+        assert!(pod["containers"][0].get("resources").is_none());
+        assert!(pod["initContainers"][0].get("resources").is_none());
     }
 
     /// A `kubectl get deployments` list item.
