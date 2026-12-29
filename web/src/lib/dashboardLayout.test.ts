@@ -205,4 +205,16 @@ describe("stackedWidgets", () => {
     const layout = { ...defaultLayout(), hidden: ["system-usage", "containers"] };
     expect(order(layout)).toEqual(["versions", "fleet-status", "provisioning"]);
   });
+
+  it("follows the grid order when saved rows exceed the grid limit", () => {
+    const layout = {
+      ...defaultLayout(),
+      items: [
+        { id: "system-usage", x: 0, y: 10_002, w: 6, h: 7 },
+        { id: "fleet-status", x: 1, y: 10_001, w: 6, h: 7 },
+      ],
+      hidden: ["containers", "versions", "provisioning"],
+    };
+    expect(order(layout)).toEqual(["system-usage", "fleet-status"]);
+  });
 });

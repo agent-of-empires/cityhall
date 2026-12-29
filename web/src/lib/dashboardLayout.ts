@@ -1,4 +1,4 @@
-import { cloneLayout, verticalCompactor } from "react-grid-layout/core";
+import { validateLayoutInput, verticalCompactor } from "react-grid-layout/core";
 import type { DashboardLayout, DashboardLayoutItem } from "./api";
 
 /// The layout shape the backend accepts. Bumped only on a breaking change; a
@@ -142,7 +142,8 @@ export function visibleWidgets(layout: DashboardLayout): WidgetDefinition[] {
 export function stackedWidgets(layout: DashboardLayout): WidgetDefinition[] {
   const visible = visibleWidgets(layout);
   const saved = visible.map((w) => ({ ...(layout.items.find((i) => i.id === w.id) ?? w.default), i: w.id }));
-  const shown = new Map(verticalCompactor.compact(cloneLayout(saved), GRID_COLUMNS).map((item) => [item.i, item]));
+  const bounded = validateLayoutInput(saved, { cols: GRID_COLUMNS });
+  const shown = new Map(verticalCompactor.compact(bounded, GRID_COLUMNS).map((item) => [item.i, item]));
   const at = (w: WidgetDefinition) => shown.get(w.id) ?? w.default;
   return visible.sort((a, b) => at(a).y - at(b).y || at(a).x - at(b).x);
 }
