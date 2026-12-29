@@ -151,14 +151,15 @@ ARG CARGO_PROFILE_DEV_RELEASE_OPT_LEVEL=0
 ENV CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS
 ENV CARGO_PROFILE_DEV_RELEASE_OPT_LEVEL=$CARGO_PROFILE_DEV_RELEASE_OPT_LEVEL
 
-# `dev-release` is aoe's own profile for a build without LTO. `serve` is the
-# feature that ships the dashboard CityHall proxies to.
+# `dev-release` is aoe's own profile for a build without LTO. `web` is the
+# feature that ships the dashboard CityHall proxies to. aoe has it from
+# v1.15.3, so an older commit cannot be built here.
 #
 # An OOM kill arrives as a bare "cannot allocate memory" at the end of a
 # truncated log tail, which tells an admin nothing, so name the likely cause
 # here where it is still attached to the failure.
 RUN cd /src \
-    && { cargo build --profile dev-release --features serve \
+    && { cargo build --profile dev-release --features web \
          || { echo "aoe build failed. If a rustc process was killed (signal 9)," \
                    "the builder ran out of memory: give the docker VM more RAM," \
                    "or lower CARGO_BUILD_JOBS." >&2; exit 1; }; } \
