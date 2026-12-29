@@ -38,6 +38,9 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(60);
 /// Pod scheduling plus a cold image pull can far exceed the shared 15s
 /// readiness window, so this backend polls with its own budget.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// kubectl apply prints multiple applied objects as a List. Project only the
+/// Deployment identity, never the contents of the accompanying Secret.
+const APPLIED_DEPLOYMENT_OUTPUT: &str = r#"jsonpath={range .items[?(@.kind=="Deployment")]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.metadata.generation}{"\n"}{end}"#;
 
 /// In-cluster namespace file mounted into every pod with a ServiceAccount.
 const NAMESPACE_FILE: &str = "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
@@ -143,53 +146,53 @@ impl KubectlOrchestrator {
         format!("{}.{}.svc:{AOE_PORT}", object_name(user_id), self.namespace)
     }
 
-    /// Poll until the workspace answers HTTP, surfacing image-pull failures
-    /// as `ArtifactMissing` instead of a generic timeout.
-    async fn wait_ready_or_diagnose(&self, spec: &WorkspaceSpec) -> Result<(), OrchestratorError> {
+    /// Wait for the applied revision, not an outgoing pod that can still answer
+    /// the stable Service while a Recreate rollout has not started yet.
+    async fn wait_ready_or_diagnose(
+        &self,
+        spec: &WorkspaceSpec,
+        applied: &AppliedDeployment,
+    ) -> Result<(), OrchestratorError> {
         let addr = self.addr(spec.user_id);
-        let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
-        loop {
-            match http_probe(&addr).await {
-                Probe::Ready => return Ok(()),
-                Probe::Refused(detail) => return Err(refused_error(&addr, &detail)),
-                Probe::NotReady => {}
-            }
-            if let Some(reason) = self.pod_waiting_reason(spec.user_id).await? {
-                if matches!(
-                    reason.as_str(),
-                    "ErrImagePull" | "ImagePullBackOff" | "InvalidImageName"
-                ) {
-                    return Err(OrchestratorError::ArtifactMissing(format!(
-                        "workspace image '{}' cannot be pulled ({reason}); push it to a \
-                         registry the cluster can reach or fix the image template / \
-                         version in the workspace settings",
-                        spec.image
-                    )));
-                }
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(OrchestratorError::Runtime(format!(
-                    "workspace at {addr} did not become ready within {READY_TIMEOUT:?}"
-                )));
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+        wait_for_rollout(
+            spec,
+            &addr,
+            applied,
+            (READY_TIMEOUT, Duration::from_millis(500)),
+            || self.rollout_deployment(spec.user_id),
+            || self.workspace_pods(spec.user_id),
+            || http_probe(&addr),
+        )
+        .await
     }
 
-    /// The waiting reason of the workspace pod's container, if any.
-    async fn pod_waiting_reason(&self, user_id: i32) -> Result<Option<String>, OrchestratorError> {
+    async fn rollout_deployment(
+        &self,
+        user_id: i32,
+    ) -> Result<RolloutDeployment, OrchestratorError> {
+        let out = self
+            .run(
+                &["get", "deployment", &object_name(user_id), "-o", "json"],
+                None,
+            )
+            .await?
+            .ok_or_else(|| {
+                OrchestratorError::Runtime("applied workspace deployment disappeared".into())
+            })?;
+        serde_json::from_str(out.trim())
+            .map_err(|e| OrchestratorError::Runtime(format!("unparseable deployment: {e}")))
+    }
+
+    async fn workspace_pods(&self, user_id: i32) -> Result<PodList, OrchestratorError> {
         let selector = format!("cityhall.workspace={}", object_name(user_id));
         let out = self
             .run(&["get", "pods", "-l", &selector, "-o", "json"], None)
             .await?;
-        let Some(json) = out else { return Ok(None) };
-        let pods: PodList = serde_json::from_str(json.trim())
-            .map_err(|e| OrchestratorError::Runtime(format!("unparseable pod list: {e}")))?;
-        Ok(pods
-            .items
-            .into_iter()
-            .flat_map(|p| p.status.container_statuses.unwrap_or_default())
-            .find_map(|c| c.state.and_then(|s| s.waiting).map(|w| w.reason)))
+        let Some(json) = out else {
+            return Ok(PodList { items: Vec::new() });
+        };
+        serde_json::from_str(json.trim())
+            .map_err(|e| OrchestratorError::Runtime(format!("unparseable pod list: {e}")))
     }
 }
 
@@ -239,8 +242,16 @@ impl Orchestrator for KubectlOrchestrator {
         if let Some(fp) = live_json.as_deref().and_then(live_bundle_fingerprint) {
             pin_bundle_fingerprint(&mut manifests, fp);
         }
-        self.run(&["apply", "-f", "-"], Some(manifests.to_string()))
-            .await?;
+        let applied = self
+            .run(
+                &["apply", "-f", "-", "-o", APPLIED_DEPLOYMENT_OUTPUT],
+                Some(manifests.to_string()),
+            )
+            .await?
+            .ok_or_else(|| {
+                OrchestratorError::Runtime("workspace apply returned no identity".into())
+            })?;
+        let applied = AppliedDeployment::parse(&applied, &object_name(spec.user_id))?;
         // `apply` only reconciles the objects it is handed, so dropping the
         // Secret from the manifest does not remove it. A user who deletes their
         // last credential would otherwise leave it sitting in a live Secret,
@@ -258,7 +269,7 @@ impl Orchestrator for KubectlOrchestrator {
             )
             .await?;
         }
-        self.wait_ready_or_diagnose(spec).await?;
+        self.wait_ready_or_diagnose(spec, &applied).await?;
         Ok(self.addr(spec.user_id))
     }
 
@@ -706,20 +717,228 @@ struct DeploymentStatus {
     ready_replicas: Option<i32>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct AppliedDeployment {
+    uid: String,
+    generation: i64,
+}
+
+impl AppliedDeployment {
+    fn parse(output: &str, expected_name: &str) -> Result<Self, OrchestratorError> {
+        let invalid = || {
+            OrchestratorError::Runtime(
+                "kubectl apply did not return a unique workspace deployment identity".into(),
+            )
+        };
+        let mut lines = output.lines().filter(|line| !line.trim().is_empty());
+        let Some(line) = lines.next() else {
+            return Err(invalid());
+        };
+        let mut fields = line.split('\t');
+        let (Some(name), Some(uid), Some(generation)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(invalid());
+        };
+        if name != expected_name
+            || uid.is_empty()
+            || uid.chars().any(char::is_whitespace)
+            || fields.next().is_some()
+            || lines.next().is_some()
+        {
+            return Err(invalid());
+        }
+        let generation = generation
+            .parse::<i64>()
+            .ok()
+            .filter(|generation| *generation > 0)
+            .ok_or_else(invalid)?;
+        Ok(Self {
+            uid: uid.to_owned(),
+            generation,
+        })
+    }
+}
+
+/// A stricter read for readiness than `Deployment`, which is also used by
+/// status and mode queries that only need the last ready-replica count.
+#[derive(Deserialize)]
+struct RolloutDeployment {
+    metadata: RolloutMetadata,
+    spec: RolloutSpec,
+    #[serde(default)]
+    status: RolloutStatus,
+}
+
+#[derive(Deserialize)]
+struct RolloutMetadata {
+    uid: String,
+    generation: i64,
+    #[serde(rename = "deletionTimestamp")]
+    deletion_timestamp: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RolloutSpec {
+    replicas: i32,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RolloutStatus {
+    observed_generation: Option<i64>,
+    replicas: Option<i32>,
+    updated_replicas: Option<i32>,
+    ready_replicas: Option<i32>,
+    available_replicas: Option<i32>,
+    #[serde(default)]
+    conditions: Vec<KubernetesCondition>,
+}
+
+#[derive(Deserialize)]
+struct KubernetesCondition {
+    #[serde(rename = "type")]
+    kind: String,
+    status: String,
+    reason: Option<String>,
+    message: Option<String>,
+}
+
+impl KubernetesCondition {
+    fn diagnostic(&self) -> Option<String> {
+        match (&self.reason, &self.message) {
+            (Some(reason), Some(message)) => Some(format!("{reason}: {message}")),
+            (Some(reason), None) => Some(reason.clone()),
+            (None, Some(message)) => Some(message.clone()),
+            (None, None) => None,
+        }
+    }
+}
+
+impl RolloutDeployment {
+    fn check_applied(&self, applied: &AppliedDeployment) -> Result<(), OrchestratorError> {
+        if self.metadata.uid != applied.uid
+            || self.metadata.generation != applied.generation
+            || self.metadata.deletion_timestamp.is_some()
+            || self.spec.replicas != 1
+        {
+            return Err(OrchestratorError::Runtime(
+                "applied workspace deployment was replaced or changed while waiting".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn observed(&self) -> bool {
+        self.status
+            .observed_generation
+            .is_some_and(|generation| generation >= self.metadata.generation)
+    }
+
+    /// The controller counts all replicas but updated replicas belong to the
+    /// new ReplicaSet. For Recreate with one replica, equality excludes an
+    /// outgoing replica even if that replica still reports Ready.
+    fn only_updated_replica(&self) -> bool {
+        self.observed()
+            && self.status.replicas == Some(1)
+            && self.status.updated_replicas == Some(1)
+    }
+
+    fn complete(&self) -> bool {
+        self.only_updated_replica()
+            && self.status.ready_replicas == Some(1)
+            && self.status.available_replicas == Some(1)
+    }
+
+    fn diagnostic(&self) -> Option<String> {
+        if !self.observed() {
+            return None;
+        }
+        self.status
+            .conditions
+            .iter()
+            .find(|condition| {
+                (condition.kind == "ReplicaFailure" && condition.status == "True")
+                    || (condition.kind == "Progressing" && condition.status == "False")
+            })
+            .and_then(KubernetesCondition::diagnostic)
+    }
+}
+
 #[derive(Deserialize)]
 struct PodList {
     items: Vec<Pod>,
 }
 
-#[derive(Deserialize)]
-struct Pod {
-    status: PodStatus,
+impl PodList {
+    /// Completed pods may still be listed. A terminating or additional live
+    /// pod is not evidence that the desired revision is the one serving.
+    fn sole_live_pod(&self) -> Option<&Pod> {
+        let mut live = self
+            .items
+            .iter()
+            .filter(|pod| !matches!(pod.status.phase.as_deref(), Some("Succeeded" | "Failed")));
+        let pod = live.next()?;
+        if live.next().is_some() || pod.metadata.deletion_timestamp.is_some() {
+            return None;
+        }
+        Some(pod)
+    }
 }
 
 #[derive(Deserialize)]
+struct Pod {
+    #[serde(default)]
+    metadata: PodMetadata,
+    status: PodStatus,
+}
+
+#[derive(Default, Deserialize)]
+struct PodMetadata {
+    #[serde(rename = "deletionTimestamp")]
+    deletion_timestamp: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PodStatus {
-    #[serde(rename = "containerStatuses")]
+    phase: Option<String>,
     container_statuses: Option<Vec<ContainerStatus>>,
+    init_container_statuses: Option<Vec<ContainerStatus>>,
+    #[serde(default)]
+    conditions: Vec<KubernetesCondition>,
+}
+
+impl PodStatus {
+    fn ready(&self) -> bool {
+        self.phase.as_deref() == Some("Running")
+            && self
+                .conditions
+                .iter()
+                .any(|condition| condition.kind == "Ready" && condition.status == "True")
+    }
+
+    fn image_pull_reason(&self) -> Option<&str> {
+        self.init_container_statuses
+            .iter()
+            .chain(self.container_statuses.iter())
+            .flatten()
+            .filter_map(|status| status.state.as_ref()?.waiting.as_ref())
+            .map(|waiting| waiting.reason.as_str())
+            .find(|reason| {
+                matches!(
+                    *reason,
+                    "ErrImagePull" | "ImagePullBackOff" | "InvalidImageName"
+                )
+            })
+    }
+
+    fn diagnostic(&self) -> Option<String> {
+        self.conditions
+            .iter()
+            .find(|condition| condition.kind == "PodScheduled" && condition.status == "False")
+            .and_then(KubernetesCondition::diagnostic)
+    }
 }
 
 #[derive(Deserialize)]
@@ -735,6 +954,91 @@ struct ContainerStateK8s {
 #[derive(Deserialize)]
 struct WaitingState {
     reason: String,
+}
+
+/// Keep one deadline across all Kubernetes reads and the HTTP probe. The
+/// injected readers let tests prove that an outgoing pod is never probed.
+async fn wait_for_rollout<D, DF, P, PF, H, HF>(
+    spec: &WorkspaceSpec,
+    addr: &str,
+    applied: &AppliedDeployment,
+    timing: (Duration, Duration),
+    mut deployment: D,
+    mut pods: P,
+    mut probe: H,
+) -> Result<(), OrchestratorError>
+where
+    D: FnMut() -> DF,
+    DF: std::future::Future<Output = Result<RolloutDeployment, OrchestratorError>>,
+    P: FnMut() -> PF,
+    PF: std::future::Future<Output = Result<PodList, OrchestratorError>>,
+    H: FnMut() -> HF,
+    HF: std::future::Future<Output = Probe>,
+{
+    let (budget, interval) = timing;
+    let mut diagnostic = None;
+    let wait = async {
+        loop {
+            let current = deployment().await?;
+            current.check_applied(applied)?;
+            let current_pods = pods().await?;
+            let pod = current_pods.sole_live_pod();
+            // Deployment counts prove the sole live pod belongs to the applied
+            // revision. Don't diagnose an old pod while the rollout replaces it.
+            let updated_pod = pod.filter(|_| current.only_updated_replica());
+            diagnostic = current
+                .diagnostic()
+                .or_else(|| updated_pod.and_then(|pod| pod.status.diagnostic()));
+            if let Some(reason) = updated_pod.and_then(|pod| pod.status.image_pull_reason()) {
+                // An external rollout can replace the deployment between the
+                // rollout status and pod reads. Confirm before attributing an
+                // image error to the applied specification.
+                let confirmed = deployment().await?;
+                confirmed.check_applied(applied)?;
+                if confirmed.only_updated_replica() {
+                    return Err(OrchestratorError::ArtifactMissing(format!(
+                        "workspace image '{}' cannot be pulled ({reason}); push it to a \
+                         registry the cluster can reach or fix the image template / \
+                         version in the workspace settings",
+                        spec.image
+                    )));
+                }
+                tokio::time::sleep(interval).await;
+                continue;
+            }
+            if current.complete() && updated_pod.is_some_and(|pod| pod.status.ready()) {
+                match probe().await {
+                    Probe::Ready => {
+                        // A concurrent replacement during the HTTP probe must
+                        // not turn a response from another revision into success.
+                        let confirmed = deployment().await?;
+                        confirmed.check_applied(applied)?;
+                        if confirmed.complete() {
+                            return Ok(());
+                        }
+                    }
+                    Probe::Refused(detail) => {
+                        let confirmed = deployment().await?;
+                        confirmed.check_applied(applied)?;
+                        if confirmed.complete() {
+                            return Err(refused_error(addr, &detail));
+                        }
+                    }
+                    Probe::NotReady => {}
+                }
+            }
+            tokio::time::sleep(interval).await;
+        }
+    };
+    match tokio::time::timeout(budget, wait).await {
+        Ok(result) => result,
+        Err(_) => {
+            let detail = diagnostic.map_or_else(String::new, |reason| format!(": {reason}"));
+            Err(OrchestratorError::Runtime(format!(
+                "workspace at {addr} did not become ready within {budget:?}{detail}"
+            )))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1423,11 +1727,344 @@ mod tests {
             {"state":{"waiting":{"reason":"ImagePullBackOff","message":"..."}}}
         ]}}]}"#;
         let pods: PodList = serde_json::from_str(json).unwrap();
-        let reason = pods
-            .items
-            .into_iter()
-            .flat_map(|p| p.status.container_statuses.unwrap_or_default())
-            .find_map(|c| c.state.and_then(|s| s.waiting).map(|w| w.reason));
-        assert_eq!(reason.as_deref(), Some("ImagePullBackOff"));
+        assert_eq!(
+            pods.sole_live_pod().unwrap().status.image_pull_reason(),
+            Some("ImagePullBackOff")
+        );
+    }
+
+    fn rollout(observed: i64, updated: i32, total: i32, ready: i32) -> RolloutDeployment {
+        serde_json::from_value(json!({
+            "metadata": {"uid":"deployment-uid","generation":2},
+            "spec":{"replicas":1},
+            "status":{"observedGeneration":observed,"updatedReplicas":updated,
+                "replicas":total,"readyReplicas":ready,"availableReplicas":ready}
+        }))
+        .unwrap()
+    }
+
+    fn applied() -> AppliedDeployment {
+        AppliedDeployment {
+            uid: "deployment-uid".into(),
+            generation: 2,
+        }
+    }
+
+    fn ready_pods() -> PodList {
+        serde_json::from_value(json!({"items":[{"metadata":{},
+            "status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}))
+        .unwrap()
+    }
+
+    #[test]
+    fn apply_receipt_names_one_deployment_and_its_generation() {
+        let expected = AppliedDeployment {
+            uid: "deployment-uid".into(),
+            generation: 2,
+        };
+        assert_eq!(
+            AppliedDeployment::parse(
+                "cityhall-workspace-u42\tdeployment-uid\t2\n",
+                "cityhall-workspace-u42"
+            )
+            .unwrap(),
+            expected
+        );
+        for bad in [
+            "",
+            "cityhall-workspace-u41\tdeployment-uid\t2",
+            "cityhall-workspace-u42\t\t2",
+            "cityhall-workspace-u42\tdeployment-uid\t0",
+            "cityhall-workspace-u42\tdeployment-uid\t2\ncityhall-workspace-u42\tother\t3",
+        ] {
+            assert!(AppliedDeployment::parse(bad, "cityhall-workspace-u42").is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_applied_observed_generation_can_finish() {
+        assert!(!rollout(1, 1, 1, 1).complete());
+        assert!(!rollout(2, 0, 1, 1).complete());
+        assert!(!rollout(2, 1, 2, 1).complete());
+        assert!(!rollout(2, 1, 1, 0).complete());
+        assert!(rollout(2, 1, 1, 1).complete());
+
+        let mut replaced = rollout(2, 1, 1, 1);
+        replaced.metadata.uid = "other-uid".into();
+        assert!(replaced.check_applied(&applied()).is_err());
+        let mut changed = rollout(3, 1, 1, 1);
+        changed.metadata.generation = 3;
+        assert!(changed.check_applied(&applied()).is_err());
+    }
+
+    #[test]
+    fn missing_or_terminating_pods_are_not_ready() {
+        let terminating = json!({"metadata":{"deletionTimestamp":"2026-01-01T00:00:00Z"},
+            "status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}});
+        let ready =
+            json!({"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}});
+        for items in [
+            vec![],
+            vec![terminating.clone()],
+            vec![terminating, ready.clone()],
+        ] {
+            let pods: PodList = serde_json::from_value(json!({"items":items})).unwrap();
+            assert!(pods.sole_live_pod().is_none());
+        }
+        let pods: PodList = serde_json::from_value(json!({"items":[ready,
+            {"status":{"phase":"Succeeded"}}]}))
+        .unwrap();
+        assert!(pods.sole_live_pod().unwrap().status.ready());
+    }
+
+    #[tokio::test]
+    async fn outgoing_ready_pod_is_never_probed_during_recreate() {
+        use std::{cell::Cell, collections::VecDeque, future::ready};
+        let mut deployments = VecDeque::from([
+            rollout(1, 1, 1, 1), // old pod still answers
+            rollout(2, 0, 1, 1), // controller saw new generation, old pod remains
+            rollout(2, 1, 1, 0), // new pod is not yet ready
+            rollout(2, 1, 1, 1), // new pod ready
+            rollout(2, 1, 1, 1), // confirm after HTTP
+        ]);
+        let reads = Cell::new(0);
+        let probes = Cell::new(0);
+        wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || {
+                reads.set(reads.get() + 1);
+                ready(Ok(deployments.pop_front().unwrap()))
+            },
+            || ready(Ok(ready_pods())),
+            || {
+                assert_eq!(reads.get(), 4, "outgoing or unready pod was probed");
+                probes.set(probes.get() + 1);
+                ready(Probe::Ready)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(probes.get(), 1);
+        assert!(deployments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unchanged_ready_deployment_is_probed_without_waiting_for_a_roll() {
+        use std::{cell::Cell, future::ready};
+        let probes = Cell::new(0);
+        wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || ready(Ok(rollout(2, 1, 1, 1))),
+            || ready(Ok(ready_pods())),
+            || {
+                probes.set(probes.get() + 1);
+                ready(Probe::Ready)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(probes.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn applied_pod_init_image_failure_is_reported_without_probing_old_service() {
+        use std::future::ready;
+        let error = wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || ready(Ok(rollout(2, 1, 1, 0))),
+            || {
+                ready(Ok(serde_json::from_value(
+                    json!({"items":[{"status":{"phase":"Pending",
+                "initContainerStatuses":[{"state":{"waiting":{"reason":"ErrImagePull"}}}]}}]}),
+                )
+                .unwrap()))
+            },
+            || -> std::future::Ready<Probe> {
+                panic!("HTTP must not be probed for an unready pod")
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(&error, OrchestratorError::ArtifactMissing(_)));
+        assert!(error.to_string().contains("ErrImagePull"));
+    }
+
+    #[tokio::test]
+    async fn failed_replacement_never_probes_service_and_timeout_keeps_diagnosis() {
+        use std::future::ready;
+        let error = wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_millis(30), Duration::from_secs(1)),
+            || {
+                let mut deployment = rollout(2, 0, 0, 0);
+                deployment.status.conditions.push(KubernetesCondition {
+                    kind: "ReplicaFailure".into(),
+                    status: "True".into(),
+                    reason: Some("FailedCreate".into()),
+                    message: Some("exceeded quota".into()),
+                });
+                ready(Ok(deployment))
+            },
+            || ready(Ok(PodList { items: Vec::new() })),
+            || -> std::future::Ready<Probe> {
+                panic!("HTTP must not be probed for a failed replacement")
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("FailedCreate: exceeded quota"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_replacement_during_http_cannot_report_success() {
+        use std::{collections::VecDeque, future::ready};
+        let mut changed = rollout(3, 1, 1, 1);
+        changed.metadata.generation = 3;
+        let mut deployments = VecDeque::from([rollout(2, 1, 1, 1), changed]);
+        let error = wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || ready(Ok(deployments.pop_front().unwrap())),
+            || ready(Ok(ready_pods())),
+            || ready(Probe::Ready),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("replaced or changed"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_replacement_during_image_diagnosis_is_not_attributed_to_old_image() {
+        use std::{collections::VecDeque, future::ready};
+        let mut changed = rollout(2, 1, 1, 0);
+        changed.metadata.uid = "other-uid".into();
+        let mut deployments = VecDeque::from([rollout(2, 1, 1, 0), changed]);
+        let error = wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || ready(Ok(deployments.pop_front().unwrap())),
+            || {
+                ready(Ok(serde_json::from_value(
+                    json!({"items":[{"status":{"phase":"Pending",
+                    "containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}),
+                )
+                .unwrap()))
+            },
+            || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("replaced or changed"));
+        assert!(!matches!(error, OrchestratorError::ArtifactMissing(_)));
+    }
+
+    #[tokio::test]
+    async fn concurrent_replacement_during_http_refusal_is_not_attributed_to_old_deployment() {
+        use std::{collections::VecDeque, future::ready};
+        let mut changed = rollout(3, 1, 1, 1);
+        changed.metadata.generation = 3;
+        let mut deployments = VecDeque::from([rollout(2, 1, 1, 1), changed]);
+        let error = wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || ready(Ok(deployments.pop_front().unwrap())),
+            || ready(Ok(ready_pods())),
+            || ready(Probe::Refused("403 access_policy_denied".into())),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("replaced or changed"));
+    }
+
+    #[tokio::test]
+    async fn current_ready_pod_http_refusal_retains_the_existing_diagnostic() {
+        use std::future::ready;
+        let error = wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || ready(Ok(rollout(2, 1, 1, 1))),
+            || ready(Ok(ready_pods())),
+            || ready(Probe::Refused("403 access_policy_denied".into())),
+        )
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("refused the readiness probe: 403 access_policy_denied"));
+    }
+
+    #[tokio::test]
+    async fn old_pod_image_error_is_not_attributed_to_the_applied_generation() {
+        use std::{cell::Cell, collections::VecDeque, future::ready};
+        let mut deployments = VecDeque::from([
+            rollout(1, 1, 1, 1),
+            rollout(2, 1, 1, 1),
+            rollout(2, 1, 1, 1),
+        ]);
+        let reads = Cell::new(0);
+        let probes = Cell::new(0);
+        wait_for_rollout(&spec(), "service", &applied(), (Duration::from_secs(1), Duration::ZERO),
+            || ready(Ok(deployments.pop_front().unwrap())),
+            || {
+                let read = reads.get() + 1;
+                reads.set(read);
+                let pod = if read == 1 {
+                    serde_json::from_value(json!({"items":[{"status":{"phase":"Pending",
+                        "containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]})).unwrap()
+                } else {
+                    ready_pods()
+                };
+                ready(Ok(pod))
+            },
+            || { probes.set(probes.get() + 1); ready(Probe::Ready) }).await.unwrap();
+        assert_eq!(reads.get(), 2);
+        assert_eq!(probes.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn current_unschedulable_pod_waits_with_a_useful_timeout_diagnostic() {
+        use std::future::ready;
+        let error = wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_millis(30), Duration::from_secs(1)),
+            || ready(Ok(rollout(2, 1, 1, 0))),
+            || {
+                ready(Ok(serde_json::from_value(
+                    json!({"items":[{"status":{"phase":"Pending",
+                "conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable",
+                    "message":"Insufficient memory"}]}}]}),
+                )
+                .unwrap()))
+            },
+            || -> std::future::Ready<Probe> {
+                panic!("HTTP must not be probed for an unscheduled pod")
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Unschedulable: Insufficient memory"));
     }
 }
