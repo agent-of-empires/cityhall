@@ -329,6 +329,16 @@ admin Workspaces page to apply it immediately. Nothing is restarted
 automatically, because that would interrupt every user's in-flight agent turn at
 once.
 
+An operator can also seed the Default environment's bundle at startup, for
+example from a Helm-managed ConfigMap mounted into the CityHall pod. Set
+`CITYHALL_DEFAULT_BUNDLE_FILE` to the mounted file's path, or
+`CITYHALL_DEFAULT_BUNDLE` to the TOML inline. CityHall validates the seed with
+the same checks as the Environments page and updates Default only when the
+seed differs from the stored bundle, preserving its other fields and leaving
+`bundle_updated_at` untouched on a no-op. An unreadable file or invalid
+document fails startup. While a seed is configured, a UI edit to Default is
+overwritten on the next restart when it differs from the seed.
+
 CityHall shape-checks a submitted bundle (valid TOML, a known `schema_version`,
 `projects` an array, every project with a name and a remote) but deliberately
 does **not** validate setting keys against aoe's schema: it does not have that

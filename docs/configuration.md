@@ -14,6 +14,8 @@ Docker, Compose, or Kubernetes deployment without a config file.
 | `CITYHALL_SECRET_KEY_PREVIOUS` | _(unset)_       | Comma-separated former keys, used to decrypt only (see [Rotating the key](#rotating-the-key)). |
 | `CITYHALL_BASE_URL` | _(request host)_             | Public base URL used to build links in emails (e.g. password reset). Also the only `Origin` accepted on non-GET `/api` requests (403 otherwise); a request without `Origin` passes only when `Sec-Fetch-Site` is absent, `same-origin` or `none`. |
 | `CITYHALL_COOKIE_DOMAIN` | _(empty: host-only)_      | `Domain` of the session cookie, e.g. `cityhall.example.com`, so it reaches the workspace proxy host. Keep the parent dedicated to CityHall. The cookie is `Secure` when `CITYHALL_BASE_URL` is https. |
+| `CITYHALL_DEFAULT_BUNDLE_FILE` | _(unset)_           | Path to a file holding the default environment's config bundle TOML, for example a mounted ConfigMap. Read at startup; takes precedence over `CITYHALL_DEFAULT_BUNDLE`. An unreadable or invalid file fails startup. |
+| `CITYHALL_DEFAULT_BUNDLE` | _(unset)_                  | Default environment config bundle TOML as an inline string. Validated at startup and written to Default only when it differs from the stored bundle. |
 | `SMTP_HOST`     | _(unset)_                        | SMTP host. Setting it makes SMTP env-managed (see below). |
 | `SMTP_PORT`     | _(per encryption)_               | SMTP port; defaults to 25/587/465 for none/starttls/tls. |
 | `SMTP_ENCRYPTION` | `starttls`                     | `none`, `starttls`, or `tls`.                       |
