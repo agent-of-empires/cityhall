@@ -217,19 +217,25 @@ Notes on that build, all learned the hard way:
 
 The permission keys are catalogued in `api/src/rbac.rs`; the built-in roles are
 seeded on startup and existing installs gain a missing built-in role without
-changing roles an admin already edited.
+changing other roles an admin already edited. One exception: on every startup
+the system `member` role gets `workspaces.use` backfilled if it is absent, even
+after an admin removed it, so removing that key from `member` is not durable.
+No other built-in role is backfilled.
 
-| Role | Permission keys | Why |
-| ---- | --------------- | --- |
+The seeded defaults are:
+
+| Role | Seeded permission keys | Why |
+| ---- | ---------------------- | --- |
 | `admin` | `*` (every key) | Full access, including the admin Workspaces page, Dashboard, users, roles, settings, and audited support access (`workspaces.impersonate`). |
 | `triager` | `workspaces.use`, `workspaces.full` | Opens and runs the person's own workspace in Full mode, including the terminal needed for agent installs and subscription logins. No admin pages, other users' workspaces, or fleet metrics. |
 | `member` | `users.read`, `workspaces.use`, `workspaces.full` | Default self-service role. `users.read` is kept from the original seeded member role; it lets the account see the Users list. |
 
-`triager` is deliberately narrower than `member`: a triager needs no Users
-page, and the role grants no `workspaces.read` / `workspaces.write` /
-`workspaces.activity` / `workspaces.impersonate` / `dashboard.read` or
-`roles.*` / `settings.*` keys. An admin may edit its description or permissions
-on the Roles page, but cannot rename or delete a built-in role.
+The seeded `triager` role is deliberately narrower than `member`: a triager
+needs no Users page, and the default grants no `workspaces.read` /
+`workspaces.write` / `workspaces.activity` / `workspaces.impersonate` /
+`dashboard.read` or `roles.*` / `settings.*` keys. An admin may edit its
+description or permissions on the Roles page, but cannot rename or delete a
+built-in role; an existing role named `triager` is kept as edited.
 
 Members hold the `workspaces.use` permission by default and can open their own
 workspace. `workspaces.read` / `workspaces.write` gate the admin Workspaces
@@ -294,9 +300,14 @@ each Valhalla deployment unless an admin creates a separate triage
 environment). A person without a choice, and every sign-up or SSO-provisioned
 account, uses `Default`. Change the assignment under **Users → edit**; it
 applies when their workspace next starts, so restart a running workspace to
-apply it immediately. A workspace that has no project to launch a session
-against is running a bundle without projects: check the environment document
-and restart after fixing it. Ensure the workspace version and image support
+apply it immediately (reassignment rotates the bundle token, which recreates
+the pod on restart). A workspace that has no project to launch a session
+against is running a bundle without projects: check the environment document.
+Editing that document does not recreate a running workspace, and on kubernetes
+the Account restart only reconciles the Deployment, leaving a pod whose bundle
+URL and token are unchanged alone; stop the workspace on the admin Workspaces
+page and let it start again to refetch the corrected bundle. Ensure the
+workspace version and image support
 the bundle's `custom_agents` / `agent_acp_cmd` entries and the structured view;
 on kubernetes the image must already be pullable, so pin a version with a
 published `cityhall-aoe` image or point the image template at a derived image
@@ -312,9 +323,13 @@ link opens that proxy URL. For Odin OIDC sign-in, leave
 only local accounts whose role holds `*` may sign in, so triagers are refused.
 Either pre-create triager accounts with the email Odin sends and assign the
 `triager` role and the triage environment, or enable self-signup with
-`triager` as the default role and restrict `OIDC_ALLOWED_DOMAINS` to the
-organization's domain. `CITYHALL_OIDC_ADMIN_ROLE=admin` is only checked in
-admin-only mode; it does not replace the local role.
+`triager` as the default role and restrict **both** allow-lists to the
+organization's domain: `OIDC_ALLOWED_DOMAINS` for SSO auto-provisioning and the
+signup **Allowed email domains** setting under Settings for password
+registration, whose empty default allows every domain. Enabling self-signup
+also requires SMTP; set `AUTH_PASSWORD_LOGIN=false` as well to disable
+password login. `CITYHALL_OIDC_ADMIN_ROLE=admin` is only checked in admin-only
+mode; it does not replace the local role.
 
 **Credentials and seats.** CityHall's credential catalog is closed and holds
 only `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
@@ -416,10 +431,10 @@ one on an explicit restart.
 Applying is idempotent, because it happens on every start: an existing checkout
 is left untouched so a user's uncommitted work survives a restart, and a repo
 that fails to clone is reported without taking the other projects down. Editing
-the bundle takes effect the next time a workspace starts; restart one from the
-admin Workspaces page to apply it immediately. Nothing is restarted
-automatically, because that would interrupt every user's in-flight agent turn at
-once.
+the bundle takes effect the next time a workspace starts; stop one on the admin
+Workspaces page and let it start again to apply it immediately. Nothing is
+restarted automatically, because that would interrupt every user's in-flight
+agent turn at once.
 
 CityHall shape-checks a submitted bundle (valid TOML, a known `schema_version`,
 `projects` an array, every project with a name and a remote) but deliberately
