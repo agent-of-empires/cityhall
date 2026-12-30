@@ -15,6 +15,7 @@ pub const WILDCARD: &str = "*";
 
 pub const ADMIN_ROLE: &str = "admin";
 pub const MEMBER_ROLE: &str = "member";
+pub const TRIAGER_ROLE: &str = "triager";
 
 /// The full catalog of permission keys with human-readable descriptions,
 /// surfaced to the UI so it can render role editors. Add new keys here.
@@ -51,6 +52,13 @@ pub const CATALOG: &[(&str, &str)] = &[
 ];
 
 /// Built-in roles seeded on startup: (name, description, permission keys).
+///
+/// `triager` is the least-privilege role for somebody who only runs their own
+/// workspace: `workspaces.use` opens it, and `workspaces.full` gives Full mode
+/// so they can reach the terminal for agent installs and subscription logins.
+/// It deliberately has no admin-page keys (`users.read`, `workspaces.read`,
+/// `workspaces.write`, `workspaces.activity`, `workspaces.impersonate`,
+/// `dashboard.read`) or configuration keys (`roles.*`, `settings.*`).
 pub fn system_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
     vec![
         (ADMIN_ROLE, "Full access to everything", vec![WILDCARD]),
@@ -58,6 +66,11 @@ pub fn system_roles() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
             MEMBER_ROLE,
             "Basic access",
             vec!["users.read", "workspaces.use", "workspaces.full"],
+        ),
+        (
+            TRIAGER_ROLE,
+            "Run triage in their own Full mode workspace",
+            vec!["workspaces.use", "workspaces.full"],
         ),
     ]
 }

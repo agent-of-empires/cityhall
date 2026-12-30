@@ -213,6 +213,24 @@ Notes on that build, all learned the hard way:
   name, so it only runs published versions. For kubernetes, push the image
   somewhere the cluster can pull it.
 
+## Roles and permissions
+
+The permission keys are catalogued in `api/src/rbac.rs`; the built-in roles are
+seeded on startup and existing installs gain a missing built-in role without
+changing roles an admin already edited.
+
+| Role | Permission keys | Why |
+| ---- | --------------- | --- |
+| `admin` | `*` (every key) | Full access, including the admin Workspaces page, Dashboard, users, roles, settings, and audited support access (`workspaces.impersonate`). |
+| `triager` | `workspaces.use`, `workspaces.full` | Opens and runs the person's own workspace in Full mode, including the terminal needed for agent installs and subscription logins. No admin pages, other users' workspaces, or fleet metrics. |
+| `member` | `users.read`, `workspaces.use`, `workspaces.full` | Default self-service role. `users.read` is kept from the original seeded member role; it lets the account see the Users list. |
+
+`triager` is deliberately narrower than `member`: a triager needs no Users
+page, and the role grants no `workspaces.read` / `workspaces.write` /
+`workspaces.activity` / `workspaces.impersonate` / `dashboard.read` or
+`roles.*` / `settings.*` keys. An admin may edit its description or permissions
+on the Roles page, but cannot rename or delete a built-in role.
+
 Members hold the `workspaces.use` permission by default and can open their own
 workspace. `workspaces.read` / `workspaces.write` gate the admin Workspaces
 page and its actions. `dashboard.read` gates the Dashboard page, and grants
@@ -251,6 +269,80 @@ top-bar "Open workspace" link always exits admin access first; note that
 WebSocket connections opened during access survive until they disconnect,
 even past expiry or permission revocation. Requires `CITYHALL_SECRET_KEY`.
 The target's idle accounting keeps running while an admin browses.
+
+### Triagers and admins on Valhalla
+
+Valhalla dev (`dev.valhalla.0din.allizom.org`) and prod
+(`valhalla.0din.ai`) run the kubernetes backend, where Full mode is allowed.
+Give triagers the built-in `triager` role and admins `admin`; do not invent a
+custom triager role that carries admin keys.
+
+**Full mode for both.** Triagers and admins use Full mode, not Composer mode.
+Full mode (`workspaces.full`) gives the aoe dashboard and terminal, which is
+where subscription logins happen (`claude auth login`, `codex login
+--device-auth`, `gemini`, `opencode auth login`) and where agents outside
+CityHall's install catalog (for example custom ACP agents in the environment
+bundle) install their binaries. Composer mode has no shell and cannot do
+either. The mode follows the role on the next workspace start or explicit
+restart; a running workspace whose role changed shows `restart pending` until
+then. Docker refuses Full mode, so Valhalla must stay on kubernetes with the
+workspace NetworkPolicy enforced.
+
+**Environment and workspace access.** Assign triager and admin users to the
+environment carrying the triage config bundle (the `Default` environment in
+each Valhalla deployment unless an admin creates a separate triage
+environment). A person without a choice, and every sign-up or SSO-provisioned
+account, uses `Default`. Change the assignment under **Users → edit**; it
+applies when their workspace next starts, so restart a running workspace to
+apply it immediately. A workspace that has no project to launch a session
+against is running a bundle without projects: check the environment document
+and restart after fixing it. Ensure the workspace version and image support
+the bundle's `custom_agents` / `agent_acp_cmd` entries and the structured view;
+on kubernetes the image must already be pullable, so pin a version with a
+published `cityhall-aoe` image or point the image template at a derived image
+that includes agents outside the catalog. Agent binaries installed from a Full
+mode terminal persist on the workspace's home volume.
+
+**Workspace proxy and OIDC.** The workspace proxy origin
+(`WORKSPACE_PROXY_PUBLIC_ORIGIN` and its ingress host) must resolve to the
+workspace proxy, and `CITYHALL_COOKIE_DOMAIN` must cover both the CityHall and
+proxy hosts so the session cookie reaches the workspace. The **Open workspace**
+link opens that proxy URL. For Odin OIDC sign-in, leave
+`CITYHALL_OPEN_ACCESS=true` (the default): with `CITYHALL_OPEN_ACCESS=false`
+only local accounts whose role holds `*` may sign in, so triagers are refused.
+Either pre-create triager accounts with the email Odin sends and assign the
+`triager` role and the triage environment, or enable self-signup with
+`triager` as the default role and restrict `OIDC_ALLOWED_DOMAINS` to the
+organization's domain. `CITYHALL_OIDC_ADMIN_ROLE=admin` is only checked in
+admin-only mode; it does not replace the local role.
+
+**Credentials and seats.** CityHall's credential catalog is closed and holds
+only `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
+`OPENAI_API_KEY`, `GEMINI_API_KEY`, and `OPENROUTER_API_KEY`. Set those under
+**Account** (per person) or as an environment's [shared
+access](#shared-access) (readable by everybody in the environment; prefer a
+spending-capped key). Everything else is a one-time login in a Full mode
+workspace terminal: the subscription logins above for Claude, Codex, Gemini,
+and OpenCode, and whatever login the provider requires for a custom ACP agent
+(Devin, Antigravity, and others) whose binary is in the image or installed in
+the terminal. Terminal logins live on the home volume and survive stop,
+restart, and aoe version changes; a destroy removes them. Do not provision
+local desktop tools or accounts for triagers.
+
+**Verification.** On each Valhalla deployment after rollout:
+
+1. A triager and an admin each sign in through Odin OIDC and see their
+   expected role and permissions (triager: `workspaces.use` and
+   `workspaces.full`; admin: all keys).
+2. Each opens their workspace, gets Full mode (terminal available), and sees
+   no `restart pending` after a restart if the role or environment changed.
+3. A structured session starts with an agent from the environment bundle, and
+   the workspace's project list is not empty.
+4. The **Open workspace** link reaches the workspace through the workspace
+   proxy hostname.
+5. If `workspaces.impersonate` is granted to the admin, opening another user's
+   workspace mints an access link, writes the audit line to the CityHall log,
+   and the top-bar link exits admin access.
 
 ## Workspace configuration
 

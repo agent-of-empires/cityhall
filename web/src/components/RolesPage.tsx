@@ -69,6 +69,9 @@ export function RolesPage({ me }: { me: Me }) {
       <PageBody className="space-y-3.5">
         <p className="max-w-[600px] text-[13px] text-text-dim">
           Members hold <span className="font-mono text-text">workspaces.use</span> by default.{" "}
+          <span className="font-mono text-text">triager</span> is the least-privilege role for running a workspace: only{" "}
+          <span className="font-mono text-text">workspaces.use</span> and{" "}
+          <span className="font-mono text-text">workspaces.full</span>, with no admin or settings pages.{" "}
           <span className="font-mono text-text">workspaces.impersonate</span> is never implied, grant it only for
           support, and every use is written to the log. <span className="font-mono text-text">workspaces.full</span>{" "}
           gives the owner Full mode, including a terminal (shell) in their workspace where the backend allows Full mode;

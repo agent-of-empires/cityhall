@@ -87,12 +87,13 @@ mod tests {
         db
     }
 
+    async fn role_keys(db: &DatabaseConnection, name: &str) -> Vec<String> {
+        let role = service::find_role_by_name(db, name).await.unwrap().unwrap();
+        serde_json::from_str(&role.permissions).unwrap()
+    }
+
     async fn member_keys(db: &DatabaseConnection) -> Vec<String> {
-        let member = service::find_role_by_name(db, rbac::MEMBER_ROLE)
-            .await
-            .unwrap()
-            .unwrap();
-        serde_json::from_str(&member.permissions).unwrap()
+        role_keys(db, rbac::MEMBER_ROLE).await
     }
 
     #[tokio::test]
@@ -103,6 +104,21 @@ mod tests {
             .await
             .iter()
             .any(|k| k == "workspaces.full"));
+    }
+
+    #[tokio::test]
+    async fn a_fresh_install_seeds_the_least_privilege_triager_role() {
+        let db = setup().await;
+        ensure_roles(&db).await.unwrap();
+        assert_eq!(
+            role_keys(&db, rbac::TRIAGER_ROLE).await,
+            vec!["workspaces.use", "workspaces.full"]
+        );
+        let role = service::find_role_by_name(&db, rbac::TRIAGER_ROLE)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(role.is_system);
     }
 
     /// Existing installs stay in Composer mode until an admin adds the key.
