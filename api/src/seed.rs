@@ -89,15 +89,23 @@ pub async fn ensure_admin(db: &DatabaseConnection) -> Result<(), AppError> {
 /// cannot be read is an error rather than an absent seed, so a broken mount
 /// does not silently leave the old bundle in place.
 pub fn default_bundle_seed() -> Result<Option<String>, AppError> {
-    if let Some(path) = std::env::var(DEFAULT_BUNDLE_FILE_VAR)
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-    {
+    configured_seed(
+        std::env::var(DEFAULT_BUNDLE_FILE_VAR).ok(),
+        std::env::var(DEFAULT_BUNDLE_VAR).ok(),
+    )
+}
+
+/// A non-empty file path takes precedence. An inline variable that is set,
+/// even to an empty string, is a configured seed: `checked_bundle` accepts an
+/// empty document to turn config provisioning off.
+fn configured_seed(
+    file: Option<String>,
+    inline: Option<String>,
+) -> Result<Option<String>, AppError> {
+    if let Some(path) = file.filter(|v| !v.trim().is_empty()) {
         return read_seed_file(Path::new(path.trim())).map(Some);
     }
-    Ok(std::env::var(DEFAULT_BUNDLE_VAR)
-        .ok()
-        .filter(|v| !v.trim().is_empty()))
+    Ok(inline)
 }
 
 fn read_seed_file(path: &Path) -> Result<String, AppError> {
@@ -211,6 +219,31 @@ mod tests {
         let after = environments::default(&db).await.unwrap();
         assert_eq!(after.bundle, SEED_TWO.trim());
         assert!(after.bundle_updated_at.unwrap() > old);
+    }
+
+    #[test]
+    fn an_explicitly_empty_inline_seed_is_configured() {
+        assert_eq!(
+            configured_seed(None, Some(String::new())).unwrap(),
+            Some(String::new())
+        );
+        assert_eq!(configured_seed(None, None).unwrap(), None);
+        assert_eq!(
+            configured_seed(Some(String::new()), Some(SEED_ONE.to_string())).unwrap(),
+            Some(SEED_ONE.to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_seed_clears_the_stored_bundle() {
+        let db = setup().await;
+        assert!(apply_default_bundle(&db, SEED_ONE).await.unwrap());
+
+        assert!(apply_default_bundle(&db, "").await.unwrap());
+
+        let after = environments::default(&db).await.unwrap();
+        assert_eq!(after.bundle, "");
+        assert!(after.bundle_updated_at.is_some());
     }
 
     #[tokio::test]
