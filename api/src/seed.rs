@@ -1,3 +1,5 @@
+use std::env::VarError;
+use std::ffi::OsString;
 use std::path::Path;
 
 use sea_orm::{
@@ -90,22 +92,29 @@ pub async fn ensure_admin(db: &DatabaseConnection) -> Result<(), AppError> {
 /// does not silently leave the old bundle in place.
 pub fn default_bundle_seed() -> Result<Option<String>, AppError> {
     configured_seed(
-        std::env::var(DEFAULT_BUNDLE_FILE_VAR).ok(),
-        std::env::var(DEFAULT_BUNDLE_VAR).ok(),
+        std::env::var_os(DEFAULT_BUNDLE_FILE_VAR),
+        std::env::var(DEFAULT_BUNDLE_VAR),
     )
 }
 
-/// A non-empty file path takes precedence. An inline variable that is set,
-/// even to an empty string, is a configured seed: `checked_bundle` accepts an
-/// empty document to turn config provisioning off.
+/// A non-empty file path takes precedence and keeps its exact bytes. An inline
+/// variable that is set, even to an empty string, is a configured seed:
+/// `checked_bundle` accepts an empty document to turn config provisioning off.
+/// A non-UTF-8 inline value is a configuration error, not an absent seed.
 fn configured_seed(
-    file: Option<String>,
-    inline: Option<String>,
+    file: Option<OsString>,
+    inline: Result<String, VarError>,
 ) -> Result<Option<String>, AppError> {
-    if let Some(path) = file.filter(|v| !v.trim().is_empty()) {
-        return read_seed_file(Path::new(path.trim())).map(Some);
+    if let Some(path) = file.filter(|v| !v.is_empty()) {
+        return read_seed_file(Path::new(&path)).map(Some);
     }
-    Ok(inline)
+    match inline {
+        Ok(value) => Ok(Some(value)),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(VarError::NotUnicode(_)) => Err(AppError::BadRequestOwned(format!(
+            "{DEFAULT_BUNDLE_VAR} is not valid UTF-8"
+        ))),
+    }
 }
 
 fn read_seed_file(path: &Path) -> Result<String, AppError> {
@@ -224,14 +233,24 @@ mod tests {
     #[test]
     fn an_explicitly_empty_inline_seed_is_configured() {
         assert_eq!(
-            configured_seed(None, Some(String::new())).unwrap(),
+            configured_seed(None, Ok(String::new())).unwrap(),
             Some(String::new())
         );
-        assert_eq!(configured_seed(None, None).unwrap(), None);
         assert_eq!(
-            configured_seed(Some(String::new()), Some(SEED_ONE.to_string())).unwrap(),
+            configured_seed(None, Err(VarError::NotPresent)).unwrap(),
+            None
+        );
+        assert_eq!(
+            configured_seed(Some(OsString::new()), Ok(SEED_ONE.to_string())).unwrap(),
             Some(SEED_ONE.to_string())
         );
+    }
+
+    #[test]
+    fn non_unicode_inline_configuration_is_an_error() {
+        let error =
+            configured_seed(None, Err(VarError::NotUnicode(OsString::from("x")))).unwrap_err();
+        assert!(error.to_string().contains(DEFAULT_BUNDLE_VAR));
     }
 
     #[tokio::test]
