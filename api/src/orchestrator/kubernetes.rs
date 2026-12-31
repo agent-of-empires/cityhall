@@ -806,6 +806,12 @@ struct FailureProof {
     proved_at: Instant,
 }
 
+impl FailureProof {
+    fn fresh_at(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.proved_at) < FAILURE_PROOF_TTL
+    }
+}
+
 struct FailureSlot {
     ticket: u64,
     proof: Option<FailureProof>,
@@ -819,21 +825,23 @@ struct FailureHistory {
 
 impl FailureHistory {
     fn begin(history: &Mutex<Self>, user_id: i32) -> Option<FailureAttempt<'_>> {
+        Self::begin_at(history, user_id, Instant::now())
+    }
+
+    fn begin_at(history: &Mutex<Self>, user_id: i32, now: Instant) -> Option<FailureAttempt<'_>> {
         let mut state = history.lock().ok()?;
         state.next = state.next.checked_add(1)?;
         let ticket = state.next;
-        state.slots.retain(|_, slot| {
-            slot.proof
-                .as_ref()
-                .is_none_or(|proof| proof.proved_at.elapsed() < FAILURE_PROOF_TTL)
-        });
+        state
+            .slots
+            .retain(|_, slot| slot.proof.as_ref().is_none_or(|proof| proof.fresh_at(now)));
         // Consume existing proof: an aborted/failed/superseded attempt must
         // not leave it available to a later retry.
         let prior = state
             .slots
             .remove(&user_id)
             .and_then(|slot| slot.proof)
-            .filter(|proof| proof.proved_at.elapsed() < FAILURE_PROOF_TTL);
+            .filter(|proof| proof.fresh_at(now));
         if state.slots.len() >= FAILURE_HISTORY_CAP {
             let oldest = state
                 .slots
@@ -873,6 +881,10 @@ struct FailureAttempt<'a> {
 
 impl FailureAttempt<'_> {
     fn tracker(&self, applied: &AppliedDeployment) -> CreateFailureTracker {
+        self.tracker_at(applied, Instant::now())
+    }
+
+    fn tracker_at(&self, applied: &AppliedDeployment, now: Instant) -> CreateFailureTracker {
         let mut tracker = CreateFailureTracker::new(applied);
         let current = self.history.lock().ok().is_some_and(|state| {
             state
@@ -882,23 +894,29 @@ impl FailureAttempt<'_> {
         });
         if current {
             tracker.reported = self.prior.as_ref().is_some_and(|proof| {
-                proof.proved_at.elapsed() < FAILURE_PROOF_TTL
+                proof.fresh_at(now)
                     && proof.uid == applied.uid
                     && proof.generation == applied.generation
-                    && match (&proof.condition, &applied.create_failure) {
-                        (CreateFailureAtApply::Absent, CreateFailureAtApply::Present(_)) => true,
+                    && matches!(
+                        (&proof.condition, &applied.create_failure),
                         (
-                            CreateFailureAtApply::Present(Some(before)),
-                            CreateFailureAtApply::Present(Some(after)),
-                        ) => before == after,
-                        _ => false,
-                    }
+                            CreateFailureAtApply::Absent,
+                            CreateFailureAtApply::Present(_)
+                        ) | (
+                            CreateFailureAtApply::Present(Some(_)),
+                            CreateFailureAtApply::Present(Some(_))
+                        )
+                    )
             });
         }
         tracker
     }
 
     fn finish(&self, applied: &AppliedDeployment, tracker: &CreateFailureTracker) {
+        self.finish_at(applied, tracker, Instant::now());
+    }
+
+    fn finish_at(&self, applied: &AppliedDeployment, tracker: &CreateFailureTracker, now: Instant) {
         if !tracker.qualified {
             return;
         }
@@ -914,10 +932,11 @@ impl FailureAttempt<'_> {
             .filter(|proof| {
                 proof.uid == applied.uid
                     && proof.generation == applied.generation
+                    && matches!(&proof.condition, CreateFailureAtApply::Present(Some(_)))
                     && proof.condition == tracker.latest
             })
-            .map_or_else(Instant::now, |proof| proof.proved_at);
-        if proved_at.elapsed() >= FAILURE_PROOF_TTL {
+            .map_or(now, |proof| proof.proved_at);
+        if now.saturating_duration_since(proved_at) >= FAILURE_PROOF_TTL {
             return;
         }
         let Ok(mut state) = self.history.lock() else {
@@ -2503,6 +2522,125 @@ mod tests {
                 .await
                 .contains("exceeded quota"));
         }
+    }
+
+    // Drive the real identity check and the same tracker/diagnostic/timeout
+    // settlement path as wait_for_rollout_with_retry with explicit proof times.
+    fn timed_failure_timeout(
+        history: &Mutex<FailureHistory>,
+        applied: &AppliedDeployment,
+        current: &RolloutDeployment,
+        start: Instant,
+        end: Instant,
+    ) -> Option<String> {
+        let attempt = FailureHistory::begin_at(history, 42, start).unwrap();
+        let mut tracker = attempt.tracker_at(applied, start);
+        current.check_applied(applied).unwrap();
+        let diagnostic = refresh_deployment_diagnostic(current, &mut tracker, &mut None);
+        attempt.finish_at(applied, &tracker, end);
+        diagnostic
+    }
+
+    fn proof_time(history: &Mutex<FailureHistory>) -> Option<Instant> {
+        history
+            .lock()
+            .unwrap()
+            .slots
+            .get(&42)?
+            .proof
+            .as_ref()
+            .map(|proof| proof.proved_at)
+    }
+
+    #[test]
+    fn independently_verified_absence_outlives_the_previous_proof() {
+        let history = Mutex::new(FailureHistory::default());
+        let t0 = Instant::now();
+        let at = |seconds| t0 + Duration::from_secs(seconds);
+        let applied = applied_progressing(2, "[]");
+        let mut current = first_create_failure(2, Some(2));
+        current.status.conditions.clear();
+        assert!(timed_failure_timeout(&history, &applied, &current, t0, t0).is_none());
+        assert_eq!(proof_time(&history), Some(t0));
+        assert!(timed_failure_timeout(&history, &applied, &current, at(500), at(620)).is_none());
+        assert_eq!(proof_time(&history), Some(at(620)));
+
+        let failure = applied_progressing(2, &failure_snapshot(Some("2026-01-01T00:00:02Z")));
+        let current = first_create_failure(2, Some(2));
+        assert!(
+            timed_failure_timeout(&history, &failure, &current, at(621), at(621))
+                .is_some_and(|detail| detail.contains("exceeded quota"))
+        );
+    }
+
+    #[test]
+    fn a_changed_failure_timestamp_is_attributed_between_unchanged_attempts() {
+        let history = Mutex::new(FailureHistory::default());
+        let t0 = Instant::now();
+        let at = |seconds| t0 + Duration::from_secs(seconds);
+        let initial = applied_progressing(2, "[]");
+        let mut current = first_create_failure(2, Some(2));
+        assert!(timed_failure_timeout(&history, &initial, &current, t0, t0).is_some());
+        // The same Deployment is still observed, but its condition changed
+        // since the independently attributed prior failure.
+        current.status.conditions[0].last_update_time = Some("2026-01-01T00:00:03Z".into());
+        let changed = applied_progressing(2, &failure_snapshot(Some("2026-01-01T00:00:03Z")));
+        assert!(
+            timed_failure_timeout(&history, &changed, &current, at(500), at(620))
+                .is_some_and(|detail| detail.contains("exceeded quota"))
+        );
+        assert_eq!(proof_time(&history), Some(at(620)));
+    }
+
+    #[test]
+    fn prior_failure_proof_requires_fresh_matching_identity_and_does_not_refresh_on_replay() {
+        let t0 = Instant::now();
+        let at = |seconds| t0 + Duration::from_secs(seconds);
+        let initial = applied_progressing(2, "[]");
+        let timestamp = "2026-01-01T00:00:02Z";
+        let failure = failure_snapshot(Some(timestamp));
+        let unknown_timestamp = failure_snapshot(None);
+        for (age, generation, uid, condition, reports) in [
+            (599, 2, "deployment-uid", failure.as_str(), true),
+            (600, 2, "deployment-uid", failure.as_str(), false),
+            (601, 2, "deployment-uid", failure.as_str(), false),
+            (599, 3, "deployment-uid", failure.as_str(), false),
+            (599, 2, "replacement", failure.as_str(), false),
+            (599, 2, "deployment-uid", "invalid", false),
+            (599, 2, "deployment-uid", unknown_timestamp.as_str(), false),
+        ] {
+            let history = Mutex::new(FailureHistory::default());
+            assert!(timed_failure_timeout(
+                &history,
+                &initial,
+                &first_create_failure(2, Some(2)),
+                t0,
+                t0
+            )
+            .is_some());
+            let mut applied = applied_progressing(generation, condition);
+            applied.uid = uid.into();
+            let mut current = first_create_failure(generation, Some(generation));
+            current.metadata.uid = uid.into();
+            assert_eq!(
+                timed_failure_timeout(&history, &applied, &current, at(age), at(age)).is_some(),
+                reports
+            );
+            // Identical positive evidence never extends its expiry. Unqualified
+            // observations must leave no proof for a later retry.
+            assert_eq!(proof_time(&history), reports.then_some(t0));
+        }
+
+        let history = Mutex::new(FailureHistory::default());
+        let applied = applied_progressing(2, &failure);
+        let current = first_create_failure(2, Some(2));
+        assert!(timed_failure_timeout(&history, &initial, &current, t0, t0).is_some());
+        assert!(timed_failure_timeout(&history, &applied, &current, at(599), at(600)).is_some());
+        assert_eq!(proof_time(&history), None);
+
+        assert!(timed_failure_timeout(&history, &initial, &current, at(601), at(601)).is_some());
+        drop(FailureHistory::begin_at(&history, 42, at(602)));
+        assert!(timed_failure_timeout(&history, &applied, &current, at(603), at(603)).is_none());
     }
 
     #[tokio::test]
