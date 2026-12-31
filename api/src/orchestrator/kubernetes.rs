@@ -851,15 +851,24 @@ impl RolloutDeployment {
     }
 
     fn diagnostic(&self) -> Option<String> {
-        if !self.observed() {
-            return None;
-        }
+        let observed = self.observed();
+        // On first creation the Deployment controller can publish a
+        // ReplicaSetCreateError before it records observedGeneration.
+        // Never reuse such a condition from an earlier deployment generation.
+        let first_unobserved =
+            self.metadata.generation == 1 && self.status.observed_generation.unwrap_or(0) == 0;
         self.status
             .conditions
             .iter()
             .find(|condition| {
-                (condition.kind == "ReplicaFailure" && condition.status == "True")
-                    || (condition.kind == "Progressing" && condition.status == "False")
+                let progress_failed =
+                    condition.kind == "Progressing" && condition.status == "False";
+                (observed
+                    && ((condition.kind == "ReplicaFailure" && condition.status == "True")
+                        || progress_failed))
+                    || (first_unobserved
+                        && progress_failed
+                        && condition.reason.as_deref() == Some("ReplicaSetCreateError"))
             })
             .and_then(KubernetesCondition::diagnostic)
     }
@@ -871,15 +880,15 @@ struct PodList {
 }
 
 impl PodList {
-    /// Completed pods may still be listed. A terminating or additional live
-    /// pod is not evidence that the desired revision is the one serving.
+    /// Completed and terminating pods may still be listed, but neither counts
+    /// as an active replica. More than one active pod remains ambiguous.
     fn sole_live_pod(&self) -> Option<&Pod> {
-        let mut live = self
-            .items
-            .iter()
-            .filter(|pod| !matches!(pod.status.phase.as_deref(), Some("Succeeded" | "Failed")));
+        let mut live = self.items.iter().filter(|pod| {
+            pod.metadata.deletion_timestamp.is_none()
+                && !matches!(pod.status.phase.as_deref(), Some("Succeeded" | "Failed"))
+        });
         let pod = live.next()?;
-        if live.next().is_some() || pod.metadata.deletion_timestamp.is_some() {
+        if live.next().is_some() {
             return None;
         }
         Some(pod)
@@ -1850,7 +1859,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_terminating_pods_are_not_ready() {
+    fn only_a_unique_non_terminating_pod_can_be_ready() {
         let terminating = json!({"metadata":{"deletionTimestamp":"2026-01-01T00:00:00Z"},
             "status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}});
         let ready =
@@ -1858,15 +1867,114 @@ mod tests {
         for items in [
             vec![],
             vec![terminating.clone()],
-            vec![terminating, ready.clone()],
+            vec![ready.clone(), ready.clone()],
+            vec![terminating.clone(), ready.clone(), ready.clone()],
         ] {
             let pods: PodList = serde_json::from_value(json!({"items":items})).unwrap();
             assert!(pods.sole_live_pod().is_none());
         }
-        let pods: PodList = serde_json::from_value(json!({"items":[ready,
-            {"status":{"phase":"Succeeded"}}]}))
+        let pods: PodList = serde_json::from_value(json!({"items":[terminating, ready,
+            {"status":{"phase":"Succeeded"}}, {"status":{"phase":"Failed"}}]}))
         .unwrap();
-        assert!(pods.sole_live_pod().unwrap().status.ready());
+        let pod = pods.sole_live_pod().unwrap();
+        assert!(pod.metadata.deletion_timestamp.is_none());
+        assert!(pod.status.ready());
+    }
+
+    fn first_create_failure(generation: i64, observed: Option<i64>) -> RolloutDeployment {
+        let mut deployment = rollout(observed.unwrap_or(0), 0, 0, 0);
+        deployment.metadata.generation = generation;
+        deployment.status.observed_generation = observed;
+        deployment.status.conditions.push(KubernetesCondition {
+            kind: "Progressing".into(),
+            status: "False".into(),
+            reason: Some("ReplicaSetCreateError".into()),
+            message: Some("exceeded quota".into()),
+        });
+        deployment
+    }
+
+    #[test]
+    fn replica_set_create_failure_does_not_reuse_stale_generation() {
+        for observed in [None, Some(0), Some(1)] {
+            assert!(first_create_failure(2, observed).diagnostic().is_none());
+        }
+        for observed in [None, Some(0)] {
+            let mut first = first_create_failure(1, observed);
+            assert!(!first.complete());
+            assert_eq!(
+                first.diagnostic().as_deref(),
+                Some("ReplicaSetCreateError: exceeded quota")
+            );
+            first.status.conditions[0].reason = Some("ProgressDeadlineExceeded".into());
+            assert!(first.diagnostic().is_none());
+        }
+        assert!(first_create_failure(2, Some(2)).diagnostic().is_some());
+    }
+
+    #[tokio::test]
+    async fn first_create_failure_without_observation_reaches_timeout_diagnostic() {
+        use std::future::ready;
+        let initial = AppliedDeployment {
+            uid: "deployment-uid".into(),
+            generation: 1,
+        };
+        let error = wait_for_rollout(
+            &spec(),
+            "service",
+            &initial,
+            (Duration::from_millis(30), Duration::from_secs(1)),
+            || ready(Ok(first_create_failure(1, None))),
+            || ready(Ok(PodList { items: Vec::new() })),
+            || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+        )
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("ReplicaSetCreateError: exceeded quota"));
+    }
+
+    fn ready_pod_with_terminating_predecessor() -> PodList {
+        serde_json::from_value(json!({"items":[
+            {"metadata":{"deletionTimestamp":"2026-01-01T00:00:00Z"},
+             "status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},
+            {"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}
+        ]}))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn active_replacement_is_probed_only_after_observed_rollout() {
+        use std::{cell::Cell, collections::VecDeque, future::ready};
+        let mut deployments = VecDeque::from([
+            rollout(1, 1, 1, 1),
+            rollout(2, 1, 2, 1),
+            rollout(2, 1, 1, 1),
+            rollout(2, 1, 1, 1),
+        ]);
+        let reads = Cell::new(0);
+        let probes = Cell::new(0);
+        wait_for_rollout(
+            &spec(),
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || {
+                reads.set(reads.get() + 1);
+                ready(Ok(deployments.pop_front().unwrap()))
+            },
+            || ready(Ok(ready_pod_with_terminating_predecessor())),
+            || {
+                assert_eq!(reads.get(), 3);
+                probes.set(probes.get() + 1);
+                ready(Probe::Ready)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(probes.get(), 1);
+        assert!(deployments.is_empty());
     }
 
     #[tokio::test]
@@ -2160,7 +2268,7 @@ mod tests {
             &applied(),
             (Duration::from_secs(1), Duration::ZERO),
             || ready(Ok(deployments.pop_front().unwrap())),
-            || ready(Ok(ready_pods())),
+            || ready(Ok(ready_pod_with_terminating_predecessor())),
             || ready(Probe::Ready),
         )
         .await
