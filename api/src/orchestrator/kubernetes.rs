@@ -918,14 +918,16 @@ impl PodStatus {
                 .any(|condition| condition.kind == "Ready" && condition.status == "True")
     }
 
-    fn image_pull_reason(&self) -> Option<&str> {
+    fn image_pull_failure(&self) -> Option<(&ContainerStatus, &str)> {
         self.init_container_statuses
             .iter()
             .chain(self.container_statuses.iter())
             .flatten()
-            .filter_map(|status| status.state.as_ref()?.waiting.as_ref())
-            .map(|waiting| waiting.reason.as_str())
-            .find(|reason| {
+            .filter_map(|status| {
+                let reason = status.state.as_ref()?.waiting.as_ref()?.reason.as_deref()?;
+                Some((status, reason))
+            })
+            .find(|(_, reason)| {
                 matches!(
                     *reason,
                     "ErrImagePull" | "ImagePullBackOff" | "InvalidImageName"
@@ -943,6 +945,8 @@ impl PodStatus {
 
 #[derive(Deserialize)]
 struct ContainerStatus {
+    name: Option<String>,
+    image: Option<String>,
     state: Option<ContainerStateK8s>,
 }
 
@@ -953,7 +957,7 @@ struct ContainerStateK8s {
 
 #[derive(Deserialize)]
 struct WaitingState {
-    reason: String,
+    reason: Option<String>,
 }
 
 /// Keep one deadline across all Kubernetes reads and the HTTP probe. The
@@ -989,18 +993,38 @@ where
             diagnostic = current
                 .diagnostic()
                 .or_else(|| updated_pod.and_then(|pod| pod.status.diagnostic()));
-            if let Some(reason) = updated_pod.and_then(|pod| pod.status.image_pull_reason()) {
+            if let Some((container, reason)) =
+                updated_pod.and_then(|pod| pod.status.image_pull_failure())
+            {
                 // An external rollout can replace the deployment between the
                 // rollout status and pod reads. Confirm before attributing an
                 // image error to the applied specification.
                 let confirmed = deployment().await?;
                 confirmed.check_applied(applied)?;
                 if confirmed.only_updated_replica() {
-                    return Err(OrchestratorError::ArtifactMissing(format!(
-                        "workspace image '{}' cannot be pulled ({reason}); push it to a \
-                         registry the cluster can reach or fix the image template / \
-                         version in the workspace settings",
-                        spec.image
+                    let name = container
+                        .name
+                        .as_deref()
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("<unknown>");
+                    let workspace_container = matches!(name, "aoe" | "init-home");
+                    let image = match container.image.as_deref().filter(|image| !image.is_empty()) {
+                        Some(image) => format!("'{image}'"),
+                        None if workspace_container => {
+                            format!("<unknown> (configured workspace image '{}')", spec.image)
+                        }
+                        None => "<unknown>".to_string(),
+                    };
+                    let detail =
+                        format!("container '{name}' image {image} cannot be pulled ({reason})");
+                    if workspace_container {
+                        return Err(OrchestratorError::ArtifactMissing(format!(
+                            "workspace {detail}; push it to a registry the cluster can reach \
+                             or fix the image template / version in the workspace settings"
+                        )));
+                    }
+                    return Err(OrchestratorError::Runtime(format!(
+                        "{detail}; check the container image and registry access in the cluster"
                     )));
                 }
                 tokio::time::sleep(interval).await;
@@ -1724,13 +1748,41 @@ mod tests {
     #[test]
     fn pod_waiting_reason_parses() {
         let json = r#"{"items":[{"status":{"containerStatuses":[
-            {"state":{"waiting":{"reason":"ImagePullBackOff","message":"..."}}}
+            {"name":"aoe","image":"registry.example.com/aoe:v1.0.0","state":{"waiting":{"reason":"ImagePullBackOff","message":"..."}}}
         ]}}]}"#;
         let pods: PodList = serde_json::from_str(json).unwrap();
+        let (container, reason) = pods
+            .sole_live_pod()
+            .unwrap()
+            .status
+            .image_pull_failure()
+            .unwrap();
+        assert_eq!(container.name.as_deref(), Some("aoe"));
         assert_eq!(
-            pods.sole_live_pod().unwrap().status.image_pull_reason(),
-            Some("ImagePullBackOff")
+            container.image.as_deref(),
+            Some("registry.example.com/aoe:v1.0.0")
         );
+        assert_eq!(reason, "ImagePullBackOff");
+    }
+
+    #[test]
+    fn empty_waiting_state_does_not_hide_another_container_pull_failure() {
+        let pods: PodList = serde_json::from_value(json!({"items":[{"status":{
+            "initContainerStatuses":[
+                {"name":"init-home","image":"workspace","state":{"waiting":{}}},
+                {"name":"istio-init","image":"mesh","state":{"waiting":{"reason":"ErrImagePull"}}}
+            ]
+        }}]}))
+        .unwrap();
+        let (container, reason) = pods
+            .sole_live_pod()
+            .unwrap()
+            .status
+            .image_pull_failure()
+            .unwrap();
+        assert_eq!(container.name.as_deref(), Some("istio-init"));
+        assert_eq!(container.image.as_deref(), Some("mesh"));
+        assert_eq!(reason, "ErrImagePull");
     }
 
     fn rollout(observed: i64, updated: i32, total: i32, ready: i32) -> RolloutDeployment {
@@ -1873,6 +1925,176 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pending_init_with_empty_waiting_status_continues_to_readiness() {
+        use std::{cell::Cell, collections::VecDeque, future::ready};
+        let spec = spec();
+        let pending = json!({"items":[{"status":{"phase":"Pending",
+            "initContainerStatuses":[{"name":"init-home","image":spec.image,
+                "state":{"waiting":{}}}]}}]});
+        let mut deployments = VecDeque::from([
+            rollout(2, 1, 1, 0),
+            rollout(2, 1, 1, 1),
+            rollout(2, 1, 1, 1),
+        ]);
+        let reads = Cell::new(0);
+        let probes = Cell::new(0);
+        wait_for_rollout(
+            &spec,
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || ready(Ok(deployments.pop_front().unwrap())),
+            || {
+                reads.set(reads.get() + 1);
+                ready(if reads.get() == 1 {
+                    serde_json::from_value(pending.clone()).map_err(|e| {
+                        OrchestratorError::Runtime(format!("unparseable pod list: {e}"))
+                    })
+                } else {
+                    Ok(ready_pods())
+                })
+            },
+            || {
+                assert_eq!(reads.get(), 2, "pending init container must not be probed");
+                probes.set(probes.get() + 1);
+                ready(Probe::Ready)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(probes.get(), 1);
+        assert!(deployments.is_empty());
+    }
+
+    fn image_pull_pods(
+        status_key: &str,
+        name: Option<&str>,
+        image: Option<&str>,
+        reason: &str,
+    ) -> PodList {
+        let mut container = json!({"state":{"waiting":{"reason":reason}}});
+        if let Some(name) = name {
+            container["name"] = json!(name);
+        }
+        if let Some(image) = image {
+            container["image"] = json!(image);
+        }
+        let mut status = json!({"phase":"Pending"});
+        status[status_key] = json!([container]);
+        serde_json::from_value(json!({"items":[{"status":status}]})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn injected_container_image_failures_do_not_blame_workspace_image() {
+        use std::future::ready;
+        let spec = spec();
+        for (status_key, name, image, reason) in [
+            (
+                "initContainerStatuses",
+                "istio-init",
+                "docker.io/istio/proxyv2:1.24.2",
+                "ErrImagePull",
+            ),
+            (
+                "containerStatuses",
+                "istio-proxy",
+                "docker.io/istio/proxyv2:1.24.2",
+                "ImagePullBackOff",
+            ),
+        ] {
+            let error = wait_for_rollout(
+                &spec,
+                "service",
+                &applied(),
+                (Duration::from_secs(1), Duration::ZERO),
+                || ready(Ok(rollout(2, 1, 1, 0))),
+                || {
+                    ready(Ok(image_pull_pods(
+                        status_key,
+                        Some(name),
+                        Some(image),
+                        reason,
+                    )))
+                },
+                || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(&error, OrchestratorError::Runtime(_)));
+            let detail = error.to_string();
+            assert!(detail.contains(name));
+            assert!(detail.contains(image));
+            assert!(detail.contains(reason));
+            assert!(!detail.contains(&spec.image));
+            assert!(!detail.contains("workspace settings"));
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_container_image_failures_keep_guidance_and_use_actual_image() {
+        use std::future::ready;
+        let spec = spec();
+        let actual_image = "registry.example.com/aoe:admission-rewritten";
+        for (status_key, name) in [
+            ("initContainerStatuses", "init-home"),
+            ("containerStatuses", "aoe"),
+        ] {
+            let error = wait_for_rollout(
+                &spec,
+                "service",
+                &applied(),
+                (Duration::from_secs(1), Duration::ZERO),
+                || ready(Ok(rollout(2, 1, 1, 0))),
+                || {
+                    ready(Ok(image_pull_pods(
+                        status_key,
+                        Some(name),
+                        Some(actual_image),
+                        "InvalidImageName",
+                    )))
+                },
+                || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(&error, OrchestratorError::ArtifactMissing(_)));
+            let detail = error.to_string();
+            assert!(detail.contains(name));
+            assert!(detail.contains(actual_image));
+            assert!(detail.contains("InvalidImageName"));
+            assert!(detail.contains("workspace settings"));
+            assert!(!detail.contains(&spec.image));
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_container_identity_does_not_claim_workspace_image_failed() {
+        use std::future::ready;
+        let spec = spec();
+        let error = wait_for_rollout(
+            &spec,
+            "service",
+            &applied(),
+            (Duration::from_secs(1), Duration::ZERO),
+            || ready(Ok(rollout(2, 1, 1, 0))),
+            || {
+                ready(Ok(image_pull_pods(
+                    "initContainerStatuses",
+                    None,
+                    None,
+                    "ErrImagePull",
+                )))
+            },
+            || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(&error, OrchestratorError::Runtime(_)));
+        assert!(error.to_string().contains("ErrImagePull"));
+        assert!(!error.to_string().contains(&spec.image));
+    }
+
+    #[tokio::test]
     async fn applied_pod_init_image_failure_is_reported_without_probing_old_service() {
         use std::future::ready;
         let error = wait_for_rollout(
@@ -1884,7 +2106,7 @@ mod tests {
             || {
                 ready(Ok(serde_json::from_value(
                     json!({"items":[{"status":{"phase":"Pending",
-                "initContainerStatuses":[{"state":{"waiting":{"reason":"ErrImagePull"}}}]}}]}),
+                "initContainerStatuses":[{"name":"init-home","image":"registry.example.com/aoe:v1.0.0","state":{"waiting":{"reason":"ErrImagePull"}}}]}}]}),
                 )
                 .unwrap()))
             },
@@ -1961,7 +2183,7 @@ mod tests {
             || {
                 ready(Ok(serde_json::from_value(
                     json!({"items":[{"status":{"phase":"Pending",
-                    "containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}),
+                    "containerStatuses":[{"name":"aoe","image":"registry.example.com/aoe:v1.0.0","state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}),
                 )
                 .unwrap()))
             },
@@ -2029,7 +2251,7 @@ mod tests {
                 reads.set(read);
                 let pod = if read == 1 {
                     serde_json::from_value(json!({"items":[{"status":{"phase":"Pending",
-                        "containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]})).unwrap()
+                        "containerStatuses":[{"name":"aoe","image":"registry.example.com/aoe:v1.0.0","state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]})).unwrap()
                 } else {
                     ready_pods()
                 };
