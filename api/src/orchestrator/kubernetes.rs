@@ -2159,7 +2159,7 @@ mod tests {
             &applied,
             (Duration::from_millis(30), Duration::from_secs(1)),
             || ready(Ok(first_create_failure(2, Some(1)))),
-            || pending::<Result<PodList, OrchestratorError>>(),
+            pending::<Result<PodList, OrchestratorError>>,
             || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
         )
         .await
