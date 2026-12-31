@@ -8,7 +8,9 @@
 //! ClusterIP Service (the stable endpoint), and one scale-to-zero Deployment
 //! with `strategy: Recreate` so at most one pod ever mounts the volume.
 
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -80,6 +82,7 @@ pub struct KubectlOrchestrator {
     volume_size: String,
     /// Optional PVC storage class; the cluster default when unset.
     storage_class: Option<String>,
+    create_failures: Mutex<FailureHistory>,
 }
 
 impl KubectlOrchestrator {
@@ -103,6 +106,7 @@ impl KubectlOrchestrator {
             storage_class: std::env::var("WORKSPACE_K8S_STORAGE_CLASS")
                 .ok()
                 .filter(|s| !s.trim().is_empty()),
+            create_failures: Mutex::new(FailureHistory::default()),
         }
     }
 
@@ -172,12 +176,13 @@ impl KubectlOrchestrator {
         &self,
         spec: &WorkspaceSpec,
         applied: &AppliedDeployment,
+        attempt: Option<FailureAttempt<'_>>,
     ) -> Result<(), OrchestratorError> {
         let addr = self.addr(spec.user_id);
-        wait_for_rollout(
+        wait_for_rollout_with_retry(
             spec,
             &addr,
-            applied,
+            (applied, attempt),
             (READY_TIMEOUT, Duration::from_millis(500)),
             || self.rollout_deployment(spec.user_id),
             || self.workspace_pods(spec.user_id),
@@ -224,6 +229,7 @@ impl Orchestrator for KubectlOrchestrator {
         if spec.daemon_token.is_none() {
             return Err(daemon_token::missing_token());
         }
+        let attempt = FailureHistory::begin(&self.create_failures, spec.user_id);
         // A running pod keeps the mode it started with on a request-driven
         // start: the mode annotation sits on the pod template, so applying a
         // different one would roll a healthy workspace. Only an explicit
@@ -289,11 +295,12 @@ impl Orchestrator for KubectlOrchestrator {
             )
             .await?;
         }
-        self.wait_ready_or_diagnose(spec, &applied).await?;
+        self.wait_ready_or_diagnose(spec, &applied, attempt).await?;
         Ok(self.addr(spec.user_id))
     }
 
     async fn stop(&self, user_id: i32) -> Result<(), OrchestratorError> {
+        FailureHistory::invalidate(&self.create_failures, user_id);
         self.run(
             &["scale", "deployment", &object_name(user_id), "--replicas=0"],
             None,
@@ -303,6 +310,7 @@ impl Orchestrator for KubectlOrchestrator {
     }
 
     async fn destroy(&self, user_id: i32) -> Result<(), OrchestratorError> {
+        FailureHistory::invalidate(&self.create_failures, user_id);
         let selector = format!("cityhall.user_id={user_id}");
         // --wait=false: PVC finalizers can hold deletion for minutes; the
         // objects are already Terminating and the admin action should not
@@ -785,9 +793,160 @@ impl CreateFailureAtApply {
     }
 }
 
+// Only remember a failure actually attributed during a previous timeout.
+// The controller may leave the exact same condition on an unchanged retry,
+// without advancing observedGeneration or refreshing lastUpdateTime.
+const FAILURE_HISTORY_CAP: usize = 128;
+const FAILURE_PROOF_TTL: Duration = Duration::from_secs(600);
+
+struct FailureProof {
+    uid: String,
+    generation: i64,
+    updated: String,
+    proved_at: Instant,
+}
+
+struct FailureSlot {
+    ticket: u64,
+    proof: Option<FailureProof>,
+}
+
+#[derive(Default)]
+struct FailureHistory {
+    next: u64,
+    slots: BTreeMap<i32, FailureSlot>,
+}
+
+impl FailureHistory {
+    fn begin(history: &Mutex<Self>, user_id: i32) -> Option<FailureAttempt<'_>> {
+        let mut state = history.lock().ok()?;
+        state.next = state.next.checked_add(1)?;
+        let ticket = state.next;
+        state.slots.retain(|_, slot| {
+            slot.proof
+                .as_ref()
+                .is_none_or(|proof| proof.proved_at.elapsed() < FAILURE_PROOF_TTL)
+        });
+        // Consume existing proof: an aborted/failed/superseded attempt must
+        // not leave it available to a later retry.
+        let prior = state
+            .slots
+            .remove(&user_id)
+            .and_then(|slot| slot.proof)
+            .filter(|proof| proof.proved_at.elapsed() < FAILURE_PROOF_TTL);
+        if state.slots.len() >= FAILURE_HISTORY_CAP {
+            let oldest = state
+                .slots
+                .iter()
+                .min_by_key(|(_, slot)| slot.ticket)
+                .map(|(&user, _)| user)?;
+            state.slots.remove(&oldest);
+        }
+        state.slots.insert(
+            user_id,
+            FailureSlot {
+                ticket,
+                proof: None,
+            },
+        );
+        Some(FailureAttempt {
+            history,
+            user_id,
+            ticket,
+            prior,
+        })
+    }
+
+    fn invalidate(history: &Mutex<Self>, user_id: i32) {
+        if let Ok(mut state) = history.lock() {
+            state.slots.remove(&user_id);
+        }
+    }
+}
+
+struct FailureAttempt<'a> {
+    history: &'a Mutex<FailureHistory>,
+    user_id: i32,
+    ticket: u64,
+    prior: Option<FailureProof>,
+}
+
+impl FailureAttempt<'_> {
+    fn tracker(&self, applied: &AppliedDeployment) -> CreateFailureTracker {
+        let mut tracker = CreateFailureTracker::new(applied);
+        let current = self.history.lock().ok().is_some_and(|state| {
+            state
+                .slots
+                .get(&self.user_id)
+                .is_some_and(|slot| slot.ticket == self.ticket)
+        });
+        if current {
+            tracker.reported = self.prior.as_ref().is_some_and(|proof| {
+                proof.proved_at.elapsed() < FAILURE_PROOF_TTL
+                    && proof.uid == applied.uid
+                    && proof.generation == applied.generation
+                    && matches!(&applied.create_failure, CreateFailureAtApply::Present(Some(updated)) if updated == &proof.updated)
+            });
+        }
+        tracker
+    }
+
+    fn finish(&self, applied: &AppliedDeployment, tracker: &CreateFailureTracker) {
+        if !tracker.qualified {
+            return;
+        }
+        let CreateFailureAtApply::Present(Some(updated)) = &tracker.latest else {
+            return;
+        };
+        let proved_at = self
+            .prior
+            .as_ref()
+            .filter(|proof| {
+                proof.uid == applied.uid
+                    && proof.generation == applied.generation
+                    && proof.updated.as_str() == updated.as_str()
+            })
+            .map_or_else(Instant::now, |proof| proof.proved_at);
+        if proved_at.elapsed() >= FAILURE_PROOF_TTL {
+            return;
+        }
+        let Ok(mut state) = self.history.lock() else {
+            return;
+        };
+        let Some(slot) = state.slots.get_mut(&self.user_id) else {
+            return;
+        };
+        if slot.ticket != self.ticket {
+            return;
+        }
+        slot.proof = Some(FailureProof {
+            uid: applied.uid.clone(),
+            generation: applied.generation,
+            updated: updated.clone(),
+            proved_at,
+        });
+    }
+}
+
+impl Drop for FailureAttempt<'_> {
+    fn drop(&mut self) {
+        let Ok(mut state) = self.history.lock() else {
+            return;
+        };
+        if state
+            .slots
+            .get(&self.user_id)
+            .is_some_and(|slot| slot.ticket == self.ticket && slot.proof.is_none())
+        {
+            state.slots.remove(&self.user_id);
+        }
+    }
+}
+
 struct CreateFailureTracker {
     latest: CreateFailureAtApply,
     reported: bool,
+    qualified: bool,
 }
 
 impl CreateFailureTracker {
@@ -795,6 +954,7 @@ impl CreateFailureTracker {
         Self {
             latest: applied.create_failure.clone(),
             reported: false,
+            qualified: false,
         }
     }
 
@@ -1076,12 +1236,50 @@ struct WaitingState {
     reason: Option<String>,
 }
 
+/// A Deployment read can invalidate a previously eligible pod, but cannot
+/// refresh the pod's diagnostic. Keep the two sources separate until the
+/// next completed pod read (or newer Deployment evidence) clears the pod.
+fn refresh_deployment_diagnostic(
+    current: &RolloutDeployment,
+    create_failure: &mut CreateFailureTracker,
+    pod_diagnostic: &mut Option<String>,
+) -> Option<String> {
+    if !current.only_updated_replica() || current.status.ready_replicas == Some(1) {
+        *pod_diagnostic = None;
+    }
+    let reported = create_failure.observe(&current.status.conditions);
+    let diagnostic = current.diagnostic(reported);
+    create_failure.qualified = !current.observed() && reported && diagnostic.is_some();
+    diagnostic
+}
+
 /// Keep one deadline across all Kubernetes reads and the HTTP probe. The
 /// injected readers let tests prove that an outgoing pod is never probed.
+#[cfg(test)]
 async fn wait_for_rollout<D, DF, P, PF, H, HF>(
     spec: &WorkspaceSpec,
     addr: &str,
     applied: &AppliedDeployment,
+    timing: (Duration, Duration),
+    deployment: D,
+    pods: P,
+    probe: H,
+) -> Result<(), OrchestratorError>
+where
+    D: FnMut() -> DF,
+    DF: std::future::Future<Output = Result<RolloutDeployment, OrchestratorError>>,
+    P: FnMut() -> PF,
+    PF: std::future::Future<Output = Result<PodList, OrchestratorError>>,
+    H: FnMut() -> HF,
+    HF: std::future::Future<Output = Probe>,
+{
+    wait_for_rollout_with_retry(spec, addr, (applied, None), timing, deployment, pods, probe).await
+}
+
+async fn wait_for_rollout_with_retry<D, DF, P, PF, H, HF>(
+    spec: &WorkspaceSpec,
+    addr: &str,
+    context: (&AppliedDeployment, Option<FailureAttempt<'_>>),
     timing: (Duration, Duration),
     mut deployment: D,
     mut pods: P,
@@ -1096,24 +1294,27 @@ where
     HF: std::future::Future<Output = Probe>,
 {
     let (budget, interval) = timing;
-    let mut diagnostic = None;
-    let mut create_failure = CreateFailureTracker::new(applied);
+    let mut deployment_diagnostic = None;
+    let mut pod_diagnostic = None;
+    let (applied, attempt) = context;
+    let mut create_failure = attempt.as_ref().map_or_else(
+        || CreateFailureTracker::new(applied),
+        |attempt| attempt.tracker(applied),
+    );
     let wait = async {
         loop {
             let current = deployment().await?;
             current.check_applied(applied)?;
-            let new_create_failure = create_failure.observe(&current.status.conditions);
-            let deployment_diagnostic = current.diagnostic(new_create_failure);
-            // Refresh the diagnostic before the pod read uses the rest of
-            // the shared timeout budget; a cleared condition must not linger.
-            diagnostic = deployment_diagnostic.clone();
+            // Clear stale Deployment evidence immediately. Preserve eligible
+            // pod evidence while the next pod read uses the timeout budget.
+            deployment_diagnostic =
+                refresh_deployment_diagnostic(&current, &mut create_failure, &mut pod_diagnostic);
             let current_pods = pods().await?;
             let pod = current_pods.sole_live_pod();
             // Deployment counts prove the sole live pod belongs to the applied
             // revision. Don't diagnose an old pod while the rollout replaces it.
             let updated_pod = pod.filter(|_| current.only_updated_replica());
-            diagnostic = deployment_diagnostic
-                .or_else(|| updated_pod.and_then(|pod| pod.status.diagnostic()));
+            pod_diagnostic = updated_pod.and_then(|pod| pod.status.diagnostic());
             if let Some((container, reason)) =
                 updated_pod.and_then(|pod| pod.status.image_pull_failure())
             {
@@ -1122,6 +1323,11 @@ where
                 // image error to the applied specification.
                 let confirmed = deployment().await?;
                 confirmed.check_applied(applied)?;
+                deployment_diagnostic = refresh_deployment_diagnostic(
+                    &confirmed,
+                    &mut create_failure,
+                    &mut pod_diagnostic,
+                );
                 if confirmed.only_updated_replica() {
                     let name = container
                         .name
@@ -1158,6 +1364,11 @@ where
                         // not turn a response from another revision into success.
                         let confirmed = deployment().await?;
                         confirmed.check_applied(applied)?;
+                        deployment_diagnostic = refresh_deployment_diagnostic(
+                            &confirmed,
+                            &mut create_failure,
+                            &mut pod_diagnostic,
+                        );
                         if confirmed.complete() {
                             return Ok(());
                         }
@@ -1165,6 +1376,11 @@ where
                     Probe::Refused(detail) => {
                         let confirmed = deployment().await?;
                         confirmed.check_applied(applied)?;
+                        deployment_diagnostic = refresh_deployment_diagnostic(
+                            &confirmed,
+                            &mut create_failure,
+                            &mut pod_diagnostic,
+                        );
                         if confirmed.complete() {
                             return Err(refused_error(addr, &detail));
                         }
@@ -1178,7 +1394,12 @@ where
     match tokio::time::timeout(budget, wait).await {
         Ok(result) => result,
         Err(_) => {
-            let detail = diagnostic.map_or_else(String::new, |reason| format!(": {reason}"));
+            if let Some(attempt) = attempt {
+                attempt.finish(applied, &create_failure);
+            }
+            let detail = deployment_diagnostic
+                .or(pod_diagnostic)
+                .map_or_else(String::new, |reason| format!(": {reason}"));
             Err(OrchestratorError::Runtime(format!(
                 "workspace at {addr} did not become ready within {budget:?}{detail}"
             )))
@@ -2149,6 +2370,124 @@ mod tests {
         }
     }
 
+    async fn failed_retry(
+        applied: &AppliedDeployment,
+        attempt: Option<FailureAttempt<'_>>,
+        clear: bool,
+    ) -> String {
+        use std::future::ready;
+        let error = wait_for_rollout_with_retry(
+            &spec(),
+            "service",
+            (applied, attempt),
+            (Duration::from_millis(30), Duration::from_secs(1)),
+            || {
+                let mut current =
+                    first_create_failure(applied.generation, Some(applied.generation - 1));
+                current.metadata.uid = applied.uid.clone();
+                if clear {
+                    current.status.conditions.clear();
+                }
+                ready(Ok(current))
+            },
+            || ready(Ok(PodList { items: Vec::new() })),
+            || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+        )
+        .await
+        .unwrap_err();
+        error.to_string()
+    }
+
+    #[tokio::test]
+    async fn unchanged_retry_keeps_only_the_previous_proved_rollout_failure() {
+        let history = Mutex::new(FailureHistory::default());
+        let user = 42;
+        let initial = applied_progressing(2, "[]");
+        let failure = failure_snapshot(Some("2026-01-01T00:00:02Z"));
+        let inherited = applied_progressing(2, &failure);
+        let same_generation = || FailureHistory::begin(&history, user);
+        assert!(!failed_retry(&inherited, same_generation(), false)
+            .await
+            .contains("exceeded quota"));
+        assert!(failed_retry(&initial, same_generation(), false)
+            .await
+            .contains("exceeded quota"));
+        assert!(failed_retry(&inherited, same_generation(), false)
+            .await
+            .contains("exceeded quota"));
+        assert!(!failed_retry(&inherited, same_generation(), true)
+            .await
+            .contains("exceeded quota"));
+        assert!(!failed_retry(&inherited, same_generation(), false)
+            .await
+            .contains("exceeded quota"));
+
+        for replace_uid in [false, true] {
+            assert!(failed_retry(&initial, same_generation(), false)
+                .await
+                .contains("exceeded quota"));
+            let mut changed = applied_progressing(if replace_uid { 2 } else { 3 }, &failure);
+            if replace_uid {
+                changed.uid = "replacement".into();
+            }
+            assert!(!failed_retry(&changed, same_generation(), false)
+                .await
+                .contains("exceeded quota"));
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_and_superseded_attempts_cannot_reinsert_failure_proof() {
+        let history = Mutex::new(FailureHistory::default());
+        let user = 42;
+        let initial = applied_progressing(2, "[]");
+        let inherited = applied_progressing(2, &failure_snapshot(Some("2026-01-01T00:00:02Z")));
+        let begin = || FailureHistory::begin(&history, user);
+        assert!(failed_retry(&initial, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        // A seeded attempt really enters the polling loop, then its caller
+        // cancels while pods is pending, before the rollout's own timeout.
+        let pod_reads = std::cell::Cell::new(0);
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(30),
+            wait_for_rollout_with_retry(
+                &spec(),
+                "service",
+                (&inherited, begin()),
+                (Duration::from_secs(1), Duration::ZERO),
+                || std::future::ready(Ok(first_create_failure(2, Some(1)))),
+                || {
+                    pod_reads.set(pod_reads.get() + 1);
+                    std::future::pending::<Result<PodList, OrchestratorError>>()
+                },
+                || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+            ),
+        )
+        .await;
+        assert!(cancelled.is_err());
+        assert_eq!(pod_reads.get(), 1);
+        assert!(!failed_retry(&inherited, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        let older = begin();
+        let newer = begin();
+        assert!(failed_retry(&initial, older, false)
+            .await
+            .contains("exceeded quota"));
+        drop(newer);
+        assert!(!failed_retry(&inherited, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        assert!(failed_retry(&initial, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        FailureHistory::invalidate(&history, user);
+        assert!(!failed_retry(&inherited, begin(), false)
+            .await
+            .contains("exceeded quota"));
+    }
+
     #[tokio::test]
     async fn deployment_diagnostic_survives_a_slow_pod_read() {
         use std::future::{pending, ready};
@@ -2653,6 +2992,68 @@ mod tests {
             || { probes.set(probes.get() + 1); ready(Probe::Ready) }).await.unwrap();
         assert_eq!(reads.get(), 2);
         assert_eq!(probes.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn pod_diagnostic_is_kept_until_refreshed_or_ineligible() {
+        use std::{cell::Cell, future::pending, future::ready};
+        // A pending read preserves eligible evidence. A newer Deployment
+        // making the pod ineligible, or a completed pod read with no
+        // eligible pod, clears it even if the following read times out.
+        for (eligible, ready_replica, refreshed, keep) in [
+            (true, false, false, true),
+            (false, false, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+        ] {
+            let reads = Cell::new(0);
+            let deployment_reads = Cell::new(0);
+            let error = wait_for_rollout(
+                &spec(),
+                "service",
+                &applied(),
+                (Duration::from_millis(100), Duration::ZERO),
+                || {
+                    let read = deployment_reads.get() + 1;
+                    deployment_reads.set(read);
+                    ready(Ok(if read == 1 {
+                        rollout(2, 1, 1, 0)
+                    } else if eligible {
+                        rollout(2, 1, 1, if ready_replica { 1 } else { 0 })
+                    } else {
+                        rollout(2, 0, 1, 0)
+                    }))
+                },
+                || {
+                    let read = reads.get() + 1;
+                    reads.set(read);
+                    async move {
+                        if read == 1 {
+                            Ok(serde_json::from_value(json!({"items":[{"status":{
+                                "phase":"Pending",
+                                "conditions":[{"type":"PodScheduled","status":"False",
+                                    "reason":"Unschedulable","message":"Insufficient memory"}]
+                            }}]}))
+                            .unwrap())
+                        } else if read == 2 && refreshed {
+                            Ok(PodList { items: Vec::new() })
+                        } else {
+                            pending::<Result<PodList, OrchestratorError>>().await
+                        }
+                    }
+                },
+                || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(reads.get(), if refreshed { 3 } else { 2 });
+            assert_eq!(
+                error
+                    .to_string()
+                    .contains("Unschedulable: Insufficient memory"),
+                keep
+            );
+        }
     }
 
     #[tokio::test]
