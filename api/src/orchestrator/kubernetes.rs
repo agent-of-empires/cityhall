@@ -39,8 +39,23 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(60);
 /// readiness window, so this backend polls with its own budget.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 /// kubectl apply prints multiple applied objects as a List. Project only the
-/// Deployment identity, never the contents of the accompanying Secret.
-const APPLIED_DEPLOYMENT_OUTPUT: &str = r#"jsonpath={range .items[?(@.kind=="Deployment")]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.metadata.generation}{"\n"}{end}"#;
+/// Deployment identity and its conditions, never the accompanying Secret.
+/// The condition array is parsed locally; its messages are not retained in
+/// the apply receipt or included in apply diagnostics.
+const APPLIED_DEPLOYMENT_OUTPUT: &str = r#"jsonpath={range .items[?(@.kind=="Deployment")]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.metadata.generation}{"\t"}{.status.conditions}{"\n"}{end}"#;
+
+fn redact_apply_projection_error(args: &[&str], stderr: &str) -> bool {
+    if args.first() != Some(&"apply") || !args.contains(&APPLIED_DEPLOYMENT_OUTPUT) {
+        return false;
+    }
+    let lower = stderr.to_ascii_lowercase();
+    // kubectl's JSONPath debug error may dump the entire input List,
+    // including the Secret. Ordinary apply errors keep their diagnostics.
+    lower.contains("error executing jsonpath")
+        || lower.contains("error parsing jsonpath")
+        || lower.contains("error executing template")
+        || lower.contains("object given to jsonpath engine")
+}
 
 /// In-cluster namespace file mounted into every pod with a ServiceAccount.
 const NAMESPACE_FILE: &str = "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
@@ -131,6 +146,11 @@ impl KubectlOrchestrator {
             return Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()));
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
+        if redact_apply_projection_error(args, &stderr) {
+            return Err(OrchestratorError::Runtime(
+                "kubectl apply failed to project the workspace deployment identity".into(),
+            ));
+        }
         if stderr.to_lowercase().contains("not found") {
             return Ok(None);
         }
@@ -717,10 +737,89 @@ struct DeploymentStatus {
     ready_replicas: Option<i32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CreateFailureAtApply {
+    Unknown,
+    Absent,
+    Present(Option<String>),
+}
+
+impl CreateFailureAtApply {
+    fn parse(raw: Option<&str>) -> Self {
+        let Some(raw) = raw else {
+            return Self::Unknown;
+        };
+        if raw.trim().is_empty() {
+            return Self::Absent;
+        }
+        match serde_json::from_str::<Option<Vec<KubernetesCondition>>>(raw) {
+            Ok(None) => Self::Absent,
+            Ok(Some(conditions)) => Self::from_conditions(&conditions),
+            // Malformed diagnostic projection must not block startup, but
+            // cannot prove that a later condition is new.
+            Err(_) => Self::Unknown,
+        }
+    }
+
+    fn from_conditions(conditions: &[KubernetesCondition]) -> Self {
+        let mut progressing = conditions.iter().filter(|c| c.kind == "Progressing");
+        let Some(condition) = progressing.next() else {
+            return Self::Absent;
+        };
+        if progressing.next().is_some()
+            || !matches!(condition.status.as_str(), "True" | "False" | "Unknown")
+        {
+            return Self::Unknown;
+        }
+        if condition.is_create_failure() {
+            Self::Present(
+                condition
+                    .last_update_time
+                    .as_ref()
+                    .filter(|updated| !updated.is_empty() && updated.as_str() != "null")
+                    .cloned(),
+            )
+        } else {
+            Self::Absent
+        }
+    }
+}
+
+struct CreateFailureTracker {
+    latest: CreateFailureAtApply,
+    reported: bool,
+}
+
+impl CreateFailureTracker {
+    fn new(applied: &AppliedDeployment) -> Self {
+        Self {
+            latest: applied.create_failure.clone(),
+            reported: false,
+        }
+    }
+
+    fn observe(&mut self, conditions: &[KubernetesCondition]) -> bool {
+        use CreateFailureAtApply::{Absent, Present};
+        let next = CreateFailureAtApply::from_conditions(conditions);
+        self.reported = match (&self.latest, &next) {
+            (Absent, Present(_)) => true,
+            (Present(Some(before)), Present(Some(after))) if before != after => true,
+            // Kubernetes may suppress an identical Status/Reason update.
+            // Keep a proved new occurrence through identical polls, but do
+            // not infer one from a condition already present at apply.
+            (Present(before), Present(after)) if before == after => self.reported,
+            _ => false,
+        };
+        self.latest = next;
+        self.reported
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct AppliedDeployment {
     uid: String,
     generation: i64,
+    create_failure: CreateFailureAtApply,
 }
 
 impl AppliedDeployment {
@@ -734,7 +833,7 @@ impl AppliedDeployment {
         let Some(line) = lines.next() else {
             return Err(invalid());
         };
-        let mut fields = line.split('\t');
+        let mut fields = line.splitn(4, '\t');
         let (Some(name), Some(uid), Some(generation)) =
             (fields.next(), fields.next(), fields.next())
         else {
@@ -743,7 +842,6 @@ impl AppliedDeployment {
         if name != expected_name
             || uid.is_empty()
             || uid.chars().any(char::is_whitespace)
-            || fields.next().is_some()
             || lines.next().is_some()
         {
             return Err(invalid());
@@ -756,6 +854,7 @@ impl AppliedDeployment {
         Ok(Self {
             uid: uid.to_owned(),
             generation,
+            create_failure: CreateFailureAtApply::parse(fields.next()),
         })
     }
 }
@@ -802,9 +901,17 @@ struct KubernetesCondition {
     status: String,
     reason: Option<String>,
     message: Option<String>,
+    #[serde(rename = "lastUpdateTime")]
+    last_update_time: Option<String>,
 }
 
 impl KubernetesCondition {
+    fn is_create_failure(&self) -> bool {
+        self.kind == "Progressing"
+            && self.status == "False"
+            && self.reason.as_deref() == Some("ReplicaSetCreateError")
+    }
+
     fn diagnostic(&self) -> Option<String> {
         match (&self.reason, &self.message) {
             (Some(reason), Some(message)) => Some(format!("{reason}: {message}")),
@@ -850,11 +957,11 @@ impl RolloutDeployment {
             && self.status.available_replicas == Some(1)
     }
 
-    fn diagnostic(&self) -> Option<String> {
+    fn diagnostic(&self, new_create_failure: bool) -> Option<String> {
         let observed = self.observed();
-        // On first creation the Deployment controller can publish a
-        // ReplicaSetCreateError before it records observedGeneration.
-        // Never reuse such a condition from an earlier deployment generation.
+        // Generation one has no earlier revision of this Deployment UID.
+        // Preserve first-launch diagnostics even if the failure is already
+        // present in the apply receipt or that receipt has no condition data.
         let first_unobserved =
             self.metadata.generation == 1 && self.status.observed_generation.unwrap_or(0) == 0;
         self.status
@@ -866,9 +973,9 @@ impl RolloutDeployment {
                 (observed
                     && ((condition.kind == "ReplicaFailure" && condition.status == "True")
                         || progress_failed))
-                    || (first_unobserved
-                        && progress_failed
-                        && condition.reason.as_deref() == Some("ReplicaSetCreateError"))
+                    || (!observed
+                        && (first_unobserved || new_create_failure)
+                        && condition.is_create_failure())
             })
             .and_then(KubernetesCondition::diagnostic)
     }
@@ -990,17 +1097,22 @@ where
 {
     let (budget, interval) = timing;
     let mut diagnostic = None;
+    let mut create_failure = CreateFailureTracker::new(applied);
     let wait = async {
         loop {
             let current = deployment().await?;
             current.check_applied(applied)?;
+            let new_create_failure = create_failure.observe(&current.status.conditions);
+            let deployment_diagnostic = current.diagnostic(new_create_failure);
+            // Refresh the diagnostic before the pod read uses the rest of
+            // the shared timeout budget; a cleared condition must not linger.
+            diagnostic = deployment_diagnostic.clone();
             let current_pods = pods().await?;
             let pod = current_pods.sole_live_pod();
             // Deployment counts prove the sole live pod belongs to the applied
             // revision. Don't diagnose an old pod while the rollout replaces it.
             let updated_pod = pod.filter(|_| current.only_updated_replica());
-            diagnostic = current
-                .diagnostic()
+            diagnostic = deployment_diagnostic
                 .or_else(|| updated_pod.and_then(|pod| pod.status.diagnostic()));
             if let Some((container, reason)) =
                 updated_pod.and_then(|pod| pod.status.image_pull_failure())
@@ -1808,6 +1920,7 @@ mod tests {
         AppliedDeployment {
             uid: "deployment-uid".into(),
             generation: 2,
+            create_failure: CreateFailureAtApply::Unknown,
         }
     }
 
@@ -1822,10 +1935,11 @@ mod tests {
         let expected = AppliedDeployment {
             uid: "deployment-uid".into(),
             generation: 2,
+            create_failure: CreateFailureAtApply::Absent,
         };
         assert_eq!(
             AppliedDeployment::parse(
-                "cityhall-workspace-u42\tdeployment-uid\t2\n",
+                "cityhall-workspace-u42\tdeployment-uid\t2\t\n",
                 "cityhall-workspace-u42"
             )
             .unwrap(),
@@ -1890,42 +2004,162 @@ mod tests {
             status: "False".into(),
             reason: Some("ReplicaSetCreateError".into()),
             message: Some("exceeded quota".into()),
+            last_update_time: Some("2026-01-01T00:00:02Z".into()),
         });
         deployment
     }
 
+    fn applied_progressing(generation: i64, condition: &str) -> AppliedDeployment {
+        AppliedDeployment::parse(
+            &format!("cityhall-workspace-u42\tdeployment-uid\t{generation}\t{condition}\n"),
+            "cityhall-workspace-u42",
+        )
+        .unwrap()
+    }
+
+    fn failure_snapshot(updated: Option<&str>) -> String {
+        json!([{"type":"Progressing","status":"False","reason":"ReplicaSetCreateError",
+            "lastUpdateTime":updated,"message":"earlier details"}])
+        .to_string()
+    }
+
+    fn diagnostic_since_apply(
+        deployment: &RolloutDeployment,
+        applied: &AppliedDeployment,
+    ) -> Option<String> {
+        let mut tracker = CreateFailureTracker::new(applied);
+        deployment.diagnostic(tracker.observe(&deployment.status.conditions))
+    }
+
     #[test]
     fn replica_set_create_failure_does_not_reuse_stale_generation() {
+        let prior = applied_progressing(2, &failure_snapshot(Some("2026-01-01T00:00:02Z")));
+        let restored = applied_progressing(
+            2,
+            r#"[{"type":"Progressing","status":"True","reason":"NewReplicaSetAvailable","lastUpdateTime":"2026-01-01T00:00:02Z"}]"#,
+        );
+        let unknown = applied_progressing(2, &failure_snapshot(None));
         for observed in [None, Some(0), Some(1)] {
-            assert!(first_create_failure(2, observed).diagnostic().is_none());
+            let mut failure = first_create_failure(2, observed);
+            assert!(diagnostic_since_apply(&failure, &prior).is_none());
+            assert!(diagnostic_since_apply(&failure, &unknown).is_none());
+            // Different status/reason from the apply snapshot is enough, even
+            // if both conditions share a timestamp.
+            assert!(diagnostic_since_apply(&failure, &restored).is_some());
+            assert!(!failure.complete());
+            failure.status.conditions[0].last_update_time = Some("2026-01-01T00:00:03Z".into());
+            assert!(diagnostic_since_apply(&failure, &prior).is_some());
+            failure.status.conditions[0].last_update_time = None;
+            assert!(diagnostic_since_apply(&failure, &prior).is_none());
         }
+        let current = first_create_failure(2, Some(2));
+        assert!(diagnostic_since_apply(&current, &prior).is_some());
         for observed in [None, Some(0)] {
             let mut first = first_create_failure(1, observed);
-            assert!(!first.complete());
-            assert_eq!(
-                first.diagnostic().as_deref(),
-                Some("ReplicaSetCreateError: exceeded quota")
-            );
+            let first_at_apply = failure_snapshot(None);
+            for condition in ["", "invalid", first_at_apply.as_str()] {
+                let initial = applied_progressing(1, condition);
+                assert!(diagnostic_since_apply(&first, &initial).is_some());
+                assert!(!first.complete());
+            }
             first.status.conditions[0].reason = Some("ProgressDeadlineExceeded".into());
-            assert!(first.diagnostic().is_none());
+            assert!(diagnostic_since_apply(&first, &applied_progressing(1, "")).is_none());
         }
-        assert!(first_create_failure(2, Some(2)).diagnostic().is_some());
+    }
+
+    #[test]
+    fn a_new_occurrence_after_the_old_condition_clears_is_retained() {
+        let applied = applied_progressing(2, &failure_snapshot(Some("2026-01-01T00:00:02Z")));
+        let mut tracker = CreateFailureTracker::new(&applied);
+        let failure = first_create_failure(2, Some(1));
+        assert!(!tracker.observe(&failure.status.conditions));
+        assert!(!tracker.observe(&[]));
+        assert!(tracker.observe(&failure.status.conditions));
+        assert!(tracker.observe(&failure.status.conditions));
+    }
+
+    #[test]
+    fn apply_diagnostic_projection_is_conservative_when_incomplete() {
+        for condition in [
+            "",
+            "null",
+            "[]",
+            r#"[{"type":"Progressing","status":"True","reason":"NewReplicaSetAvailable"}]"#,
+        ] {
+            assert_eq!(
+                applied_progressing(2, condition).create_failure,
+                CreateFailureAtApply::Absent
+            );
+        }
+        for updated in [None, Some(""), Some("null")] {
+            assert_eq!(
+                applied_progressing(2, &failure_snapshot(updated)).create_failure,
+                CreateFailureAtApply::Present(None)
+            );
+        }
+        for condition in [
+            "invalid",
+            r#"[{"type":"Progressing","reason":"ReplicaSetCreateError"}]"#,
+            r#"[{"type":"Progressing","status":"True"},{"type":"Progressing","status":"False"}]"#,
+        ] {
+            assert_eq!(
+                applied_progressing(2, condition).create_failure,
+                CreateFailureAtApply::Unknown
+            );
+        }
+        assert!(redact_apply_projection_error(
+            &["apply", "-f", "-", "-o", APPLIED_DEPLOYMENT_OUTPUT],
+            "error executing jsonpath: object given to jsonpath engine was: secret"
+        ));
+        assert!(!redact_apply_projection_error(
+            &["apply", "-f", "-", "-o", APPLIED_DEPLOYMENT_OUTPUT],
+            "Error from server (Forbidden): exceeded quota"
+        ));
     }
 
     #[tokio::test]
-    async fn first_create_failure_without_observation_reaches_timeout_diagnostic() {
+    async fn create_failure_timeout_reports_only_new_or_first_launch_conditions() {
         use std::future::ready;
-        let initial = AppliedDeployment {
-            uid: "deployment-uid".into(),
-            generation: 1,
-        };
+        let old = failure_snapshot(Some("2026-01-01T00:00:02Z"));
+        let changed = failure_snapshot(Some("2026-01-01T00:00:01Z"));
+        for (generation, observed, condition, reports_failure) in [
+            (1, None, old.as_str(), true),
+            (2, Some(1), changed.as_str(), true),
+            (2, Some(1), old.as_str(), false),
+            (2, Some(1), "[]", true),
+        ] {
+            let applied = applied_progressing(generation, condition);
+            let error = wait_for_rollout(
+                &spec(),
+                "service",
+                &applied,
+                (Duration::from_millis(30), Duration::from_secs(1)),
+                || ready(Ok(first_create_failure(generation, observed))),
+                || ready(Ok(PodList { items: Vec::new() })),
+                || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error
+                    .to_string()
+                    .contains("ReplicaSetCreateError: exceeded quota"),
+                reports_failure
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn deployment_diagnostic_survives_a_slow_pod_read() {
+        use std::future::{pending, ready};
+        let applied = applied_progressing(2, "[]");
         let error = wait_for_rollout(
             &spec(),
             "service",
-            &initial,
+            &applied,
             (Duration::from_millis(30), Duration::from_secs(1)),
-            || ready(Ok(first_create_failure(1, None))),
-            || ready(Ok(PodList { items: Vec::new() })),
+            || ready(Ok(first_create_failure(2, Some(1)))),
+            || pending::<Result<PodList, OrchestratorError>>(),
             || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
         )
         .await
@@ -1933,6 +2167,56 @@ mod tests {
         assert!(error
             .to_string()
             .contains("ReplicaSetCreateError: exceeded quota"));
+    }
+
+    #[tokio::test]
+    async fn cleared_or_ambiguous_deployment_diagnostic_does_not_survive_slow_pods() {
+        use std::{
+            cell::Cell,
+            collections::VecDeque,
+            future::{pending, ready},
+        };
+        let applied = applied_progressing(2, "[]");
+        for ambiguous in [false, true] {
+            let mut cleared = rollout(1, 0, 0, 0);
+            if ambiguous {
+                for _ in 0..2 {
+                    cleared.status.conditions.push(KubernetesCondition {
+                        kind: "Progressing".into(),
+                        status: "False".into(),
+                        reason: Some("ReplicaSetCreateError".into()),
+                        message: Some("exceeded quota".into()),
+                        last_update_time: None,
+                    });
+                }
+            }
+            let mut deployments = VecDeque::from([first_create_failure(2, Some(1)), cleared]);
+            let reads = Cell::new(0);
+            let error = wait_for_rollout(
+                &spec(),
+                "service",
+                &applied,
+                (Duration::from_millis(100), Duration::ZERO),
+                || ready(Ok(deployments.pop_front().unwrap())),
+                || {
+                    let read = reads.get() + 1;
+                    reads.set(read);
+                    async move {
+                        if read == 1 {
+                            Ok(PodList { items: Vec::new() })
+                        } else {
+                            pending::<Result<PodList, OrchestratorError>>().await
+                        }
+                    }
+                },
+                || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(reads.get(), 2);
+            assert!(deployments.is_empty());
+            assert!(!error.to_string().contains("exceeded quota"));
+        }
     }
 
     fn ready_pod_with_terminating_predecessor() -> PodList {
@@ -2243,6 +2527,7 @@ mod tests {
                     status: "True".into(),
                     reason: Some("FailedCreate".into()),
                     message: Some("exceeded quota".into()),
+                    last_update_time: None,
                 });
                 ready(Ok(deployment))
             },
