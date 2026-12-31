@@ -337,7 +337,10 @@ the same checks as the Environments page and updates Default only when the
 seed differs from the stored bundle, preserving its other fields and leaving
 `bundle_updated_at` untouched on a no-op. An unreadable file or invalid
 document fails startup. While a seed is configured, a UI edit to Default is
-overwritten on the next restart when it differs from the seed.
+overwritten on the next restart when it differs from the seed. Startup seeding
+is not rollout-ordered: an old-configuration pod that starts during a rolling
+update can overwrite a newer seed (see the Kubernetes notes in the
+[deployment guide](deployment.md#kubernetes)).
 
 CityHall shape-checks a submitted bundle (valid TOML, a known `schema_version`,
 `projects` an array, every project with a name and a remote) but deliberately
