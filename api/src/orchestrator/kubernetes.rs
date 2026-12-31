@@ -1152,18 +1152,22 @@ impl RolloutDeployment {
         // Preserve first-launch diagnostics even if the failure is already
         // present in the apply receipt or that receipt has no condition data.
         let first_generation = self.metadata.generation == 1;
-        // Observation alone does not reset inherited Progressing conditions.
-        self.status
-            .conditions
+        let conditions = &self.status.conditions;
+        // A newly attributed ReplicaSet creation failure can coexist with the
+        // deleted ReplicaSet's old ReplicaFailure. Prefer it regardless of order.
+        conditions
             .iter()
             .find(|condition| {
-                if condition.is_create_failure() {
-                    first_generation || new_create_failure
-                } else {
-                    observed
+                condition.is_create_failure() && (first_generation || new_create_failure)
+            })
+            .or_else(|| {
+                // Observation alone does not reset inherited Progressing conditions.
+                conditions.iter().find(|condition| {
+                    !condition.is_create_failure()
+                        && observed
                         && ((condition.kind == "ReplicaFailure" && condition.status == "True")
                             || (condition.kind == "Progressing" && condition.status == "False"))
-                }
+                })
             })
             .and_then(KubernetesCondition::diagnostic)
     }
@@ -2644,38 +2648,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observed_rollback_reports_current_replica_failure_not_inherited_creation_error() {
+    async fn observed_rollout_prioritizes_attributed_creation_failure_in_either_order() {
         use std::future::ready;
-        let applied = applied_progressing(2, &failure_snapshot(Some("2026-01-01T00:00:02Z")));
-        for reverse in [false, true] {
-            let error = wait_for_rollout(
-                &spec(),
-                "service",
-                &applied,
-                (Duration::from_millis(30), Duration::from_secs(1)),
-                || {
-                    let mut current = first_create_failure(2, Some(2));
-                    current.status.conditions.push(KubernetesCondition {
-                        kind: "ReplicaFailure".into(),
-                        status: "True".into(),
-                        reason: Some("FailedCreate".into()),
-                        message: Some("current pod quota".into()),
-                        last_update_time: None,
-                    });
-                    if reverse {
-                        current.status.conditions.reverse();
-                    }
-                    ready(Ok(current))
-                },
-                || ready(Ok(PodList { items: Vec::new() })),
-                || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
-            )
-            .await
-            .unwrap_err();
-            assert!(error
-                .to_string()
-                .contains("FailedCreate: current pod quota"));
-            assert!(!error.to_string().contains("ReplicaSetCreateError"));
+        let inherited = failure_snapshot(Some("2026-01-01T00:00:02Z"));
+        for (at_apply, expected, rejected) in [
+            (
+                "[]",
+                "ReplicaSetCreateError: exceeded quota",
+                "FailedCreate: pod quota",
+            ),
+            (
+                inherited.as_str(),
+                "FailedCreate: pod quota",
+                "ReplicaSetCreateError",
+            ),
+        ] {
+            let applied = applied_progressing(2, at_apply);
+            for reverse in [false, true] {
+                let error = wait_for_rollout(
+                    &spec(),
+                    "service",
+                    &applied,
+                    (Duration::from_millis(30), Duration::from_secs(1)),
+                    || {
+                        let mut current = first_create_failure(2, Some(2));
+                        current.status.conditions.push(KubernetesCondition {
+                            kind: "ReplicaFailure".into(),
+                            status: "True".into(),
+                            reason: Some("FailedCreate".into()),
+                            message: Some("pod quota".into()),
+                            last_update_time: None,
+                        });
+                        if reverse {
+                            current.status.conditions.reverse();
+                        }
+                        ready(Ok(current))
+                    },
+                    || ready(Ok(PodList { items: Vec::new() })),
+                    || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+                )
+                .await
+                .unwrap_err();
+                let detail = error.to_string();
+                assert!(detail.contains(expected), "{detail}");
+                assert!(!detail.contains(rejected), "{detail}");
+            }
         }
     }
 
