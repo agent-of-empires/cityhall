@@ -793,7 +793,7 @@ impl CreateFailureAtApply {
     }
 }
 
-// Only remember a failure actually attributed during a previous timeout.
+// Remember the last verified absence or attributed failure at a previous timeout.
 // The controller may leave the exact same condition on an unchanged retry,
 // without advancing observedGeneration or refreshing lastUpdateTime.
 const FAILURE_HISTORY_CAP: usize = 128;
@@ -802,7 +802,7 @@ const FAILURE_PROOF_TTL: Duration = Duration::from_secs(600);
 struct FailureProof {
     uid: String,
     generation: i64,
-    updated: String,
+    condition: CreateFailureAtApply,
     proved_at: Instant,
 }
 
@@ -885,7 +885,14 @@ impl FailureAttempt<'_> {
                 proof.proved_at.elapsed() < FAILURE_PROOF_TTL
                     && proof.uid == applied.uid
                     && proof.generation == applied.generation
-                    && matches!(&applied.create_failure, CreateFailureAtApply::Present(Some(updated)) if updated == &proof.updated)
+                    && match (&proof.condition, &applied.create_failure) {
+                        (CreateFailureAtApply::Absent, CreateFailureAtApply::Present(_)) => true,
+                        (
+                            CreateFailureAtApply::Present(Some(before)),
+                            CreateFailureAtApply::Present(Some(after)),
+                        ) => before == after,
+                        _ => false,
+                    }
             });
         }
         tracker
@@ -895,16 +902,19 @@ impl FailureAttempt<'_> {
         if !tracker.qualified {
             return;
         }
-        let CreateFailureAtApply::Present(Some(updated)) = &tracker.latest else {
+        if !matches!(
+            &tracker.latest,
+            CreateFailureAtApply::Absent | CreateFailureAtApply::Present(Some(_))
+        ) {
             return;
-        };
+        }
         let proved_at = self
             .prior
             .as_ref()
             .filter(|proof| {
                 proof.uid == applied.uid
                     && proof.generation == applied.generation
-                    && proof.updated.as_str() == updated.as_str()
+                    && proof.condition == tracker.latest
             })
             .map_or_else(Instant::now, |proof| proof.proved_at);
         if proved_at.elapsed() >= FAILURE_PROOF_TTL {
@@ -922,7 +932,7 @@ impl FailureAttempt<'_> {
         slot.proof = Some(FailureProof {
             uid: applied.uid.clone(),
             generation: applied.generation,
-            updated: updated.clone(),
+            condition: tracker.latest.clone(),
             proved_at,
         });
     }
@@ -1122,20 +1132,19 @@ impl RolloutDeployment {
         // Generation one has no earlier revision of this Deployment UID.
         // Preserve first-launch diagnostics even if the failure is already
         // present in the apply receipt or that receipt has no condition data.
-        let first_unobserved =
-            self.metadata.generation == 1 && self.status.observed_generation.unwrap_or(0) == 0;
+        let first_generation = self.metadata.generation == 1;
+        // Observation alone does not reset inherited Progressing conditions.
         self.status
             .conditions
             .iter()
             .find(|condition| {
-                let progress_failed =
-                    condition.kind == "Progressing" && condition.status == "False";
-                (observed
-                    && ((condition.kind == "ReplicaFailure" && condition.status == "True")
-                        || progress_failed))
-                    || (!observed
-                        && (first_unobserved || new_create_failure)
-                        && condition.is_create_failure())
+                if condition.is_create_failure() {
+                    first_generation || new_create_failure
+                } else {
+                    observed
+                        && ((condition.kind == "ReplicaFailure" && condition.status == "True")
+                            || (condition.kind == "Progressing" && condition.status == "False"))
+                }
             })
             .and_then(KubernetesCondition::diagnostic)
     }
@@ -1249,7 +1258,12 @@ fn refresh_deployment_diagnostic(
     }
     let reported = create_failure.observe(&current.status.conditions);
     let diagnostic = current.diagnostic(reported);
-    create_failure.qualified = !current.observed() && reported && diagnostic.is_some();
+    create_failure.qualified = matches!(&create_failure.latest, CreateFailureAtApply::Absent)
+        || (reported
+            && matches!(
+                &create_failure.latest,
+                CreateFailureAtApply::Present(Some(_))
+            ));
     diagnostic
 }
 
@@ -2260,7 +2274,7 @@ mod tests {
             r#"[{"type":"Progressing","status":"True","reason":"NewReplicaSetAvailable","lastUpdateTime":"2026-01-01T00:00:02Z"}]"#,
         );
         let unknown = applied_progressing(2, &failure_snapshot(None));
-        for observed in [None, Some(0), Some(1)] {
+        for observed in [None, Some(0), Some(1), Some(2)] {
             let mut failure = first_create_failure(2, observed);
             assert!(diagnostic_since_apply(&failure, &prior).is_none());
             assert!(diagnostic_since_apply(&failure, &unknown).is_none());
@@ -2273,8 +2287,6 @@ mod tests {
             failure.status.conditions[0].last_update_time = None;
             assert!(diagnostic_since_apply(&failure, &prior).is_none());
         }
-        let current = first_create_failure(2, Some(2));
-        assert!(diagnostic_since_apply(&current, &prior).is_some());
         for observed in [None, Some(0)] {
             let mut first = first_create_failure(1, observed);
             let first_at_apply = failure_snapshot(None);
@@ -2418,7 +2430,9 @@ mod tests {
         assert!(!failed_retry(&inherited, same_generation(), true)
             .await
             .contains("exceeded quota"));
-        assert!(!failed_retry(&inherited, same_generation(), false)
+        // The previous timeout proved the condition cleared. A new failure
+        // on this same revision is attributable even if it appeared between starts.
+        assert!(failed_retry(&inherited, same_generation(), false)
             .await
             .contains("exceeded quota"));
 
@@ -2433,6 +2447,97 @@ mod tests {
             assert!(!failed_retry(&changed, same_generation(), false)
                 .await
                 .contains("exceeded quota"));
+        }
+    }
+
+    #[tokio::test]
+    async fn unchanged_retry_reports_failure_first_seen_between_attempts() {
+        let history = Mutex::new(FailureHistory::default());
+        let initial = applied_progressing(2, "[]");
+        let inherited = applied_progressing(2, &failure_snapshot(Some("2026-01-01T00:00:02Z")));
+        let begin = || FailureHistory::begin(&history, 42);
+        assert!(!failed_retry(&initial, begin(), true)
+            .await
+            .contains("exceeded quota"));
+        assert!(failed_retry(&inherited, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        assert!(failed_retry(&inherited, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        // A missing apply snapshot is not evidence that the condition was absent.
+        let unknown = applied_progressing(2, "invalid");
+        assert_eq!(unknown.create_failure, CreateFailureAtApply::Unknown);
+        assert!(!failed_retry(&unknown, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        assert!(!failed_retry(&inherited, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        // Dropping a retry before its terminal timeout consumes its baseline.
+        assert!(!failed_retry(&initial, begin(), true)
+            .await
+            .contains("exceeded quota"));
+        drop(begin());
+        assert!(!failed_retry(&inherited, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        assert!(!failed_retry(&initial, begin(), true)
+            .await
+            .contains("exceeded quota"));
+        FailureHistory::invalidate(&history, 42);
+        assert!(!failed_retry(&inherited, begin(), false)
+            .await
+            .contains("exceeded quota"));
+        for changed in [
+            applied_progressing(3, &failure_snapshot(Some("2026-01-01T00:00:02Z"))),
+            AppliedDeployment {
+                uid: "replacement".into(),
+                ..applied_progressing(2, &failure_snapshot(Some("2026-01-01T00:00:02Z")))
+            },
+        ] {
+            assert!(!failed_retry(&initial, begin(), true)
+                .await
+                .contains("exceeded quota"));
+            assert!(!failed_retry(&changed, begin(), false)
+                .await
+                .contains("exceeded quota"));
+        }
+    }
+
+    #[tokio::test]
+    async fn observed_rollback_reports_current_replica_failure_not_inherited_creation_error() {
+        use std::future::ready;
+        let applied = applied_progressing(2, &failure_snapshot(Some("2026-01-01T00:00:02Z")));
+        for reverse in [false, true] {
+            let error = wait_for_rollout(
+                &spec(),
+                "service",
+                &applied,
+                (Duration::from_millis(30), Duration::from_secs(1)),
+                || {
+                    let mut current = first_create_failure(2, Some(2));
+                    current.status.conditions.push(KubernetesCondition {
+                        kind: "ReplicaFailure".into(),
+                        status: "True".into(),
+                        reason: Some("FailedCreate".into()),
+                        message: Some("current pod quota".into()),
+                        last_update_time: None,
+                    });
+                    if reverse {
+                        current.status.conditions.reverse();
+                    }
+                    ready(Ok(current))
+                },
+                || ready(Ok(PodList { items: Vec::new() })),
+                || -> std::future::Ready<Probe> { panic!("HTTP must not be probed") },
+            )
+            .await
+            .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("FailedCreate: current pod quota"));
+            assert!(!error.to_string().contains("ReplicaSetCreateError"));
         }
     }
 
