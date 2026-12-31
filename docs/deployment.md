@@ -142,6 +142,11 @@ Notes:
   **one replica** unless you move sessions off in-process state (sessions are
   stored in the database, so scaling horizontally works, but do it deliberately
   and behind a sticky-free load balancer).
+- Startup bundle seeding (`CITYHALL_DEFAULT_BUNDLE_FILE` or
+  `CITYHALL_DEFAULT_BUNDLE`) is not rollout-ordered. During a rolling update,
+  an old-template pod that starts late can overwrite a newer seed, and nothing
+  reconciles the bundle afterwards. Change a seed when the old pods are gone,
+  or re-apply the bundle from the Environments page after the rollout.
 - The bundled Postgres is a `StatefulSet`-lite (single Deployment + PVC) for
   simplicity. For production, prefer a managed Postgres or an operator (CNPG,
   Zalando) and just point `DATABASE_URL` at it; then delete `postgres.yaml`
@@ -195,6 +200,9 @@ Key values (see [`values.yaml`](../deploy/helm/cityhall/values.yaml) for all):
   them. To keep them from role holders, use an external database and leave
   `extraEnv` empty: put those variables (e.g. `SMTP_PASSWORD`) in the Secret named
   by `existingSecret`, which is loaded with `envFrom`.
+- `config.extraEnv` can carry a `CITYHALL_DEFAULT_BUNDLE` seed. Startup seeding
+  has no rollout ordering: an old-template pod that starts late can restore an
+  older seed (see the Kubernetes notes above).
 - `ingress.*` mirrors the Kustomize Ingress (className, host, annotations, TLS
   secret). The defaults assume no controller (empty `className` uses the cluster
   default class, no annotations, `tls: false`); see
